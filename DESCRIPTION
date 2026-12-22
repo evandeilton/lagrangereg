@@ -1,0 +1,40 @@
+Package: lagrangereg
+Title: Regression Models Based on Lagrangian and Quasi-Probability Distributions
+Version: 0.1.0
+Authors@R: c(person(given = "José Evandeilton",
+                    family = "Lopes",
+                    role = c("aut", "cre"),
+                    email = "evandeilton@gmail.com",
+                    comment = c(ORCID = "0009-0007-5887-4084")))
+Description: Fits regression models for bounded and unbounded discrete count data
+    based on Lagrangian and quasi-probability distributions (Consul and Famoye,
+    2006, ISBN:978-0-8176-4365-2), including Quasi-Binomial II ('QBD2'),
+    Quasi-Polya II ('QPD2'), orthogonally parameterized Lagrangian Katz ('LKD'),
+    truncated normalized LKD, and Zero-Inflated LKD ('ZILKD') models with fixed
+    or covariate-dependent dispersion ('GAMLSS'). All likelihood, analytical
+    score, analytical Hessian, damped Newton/Levenberg-Marquardt/EM optimization,
+    local influence, and proper scoring rule computations are implemented in
+    'C++' via 'RcppArmadillo' and linked directly to 'lagrangedist'.
+License: MIT + file LICENSE
+URL: https://github.com/evandeilton/lagrangereg
+BugReports: https://github.com/evandeilton/lagrangereg/issues
+Encoding: UTF-8
+Language: en-US
+Roxygen: list(markdown = TRUE)
+Depends:
+    R (>= 4.0.0)
+Imports:
+    Rcpp,
+    lagrangedist (>= 0.1.0),
+    stats,
+    graphics
+LinkingTo:
+    Rcpp,
+    RcppArmadillo,
+    lagrangedist
+Suggests:
+    numDeriv,
+    testthat (>= 3.1.5)
+Config/testthat/edition: 3
+NeedsCompilation: yes
+Config/roxygen2/version: 8.1.0
