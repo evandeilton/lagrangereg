@@ -1,0 +1,8 @@
+bibentry(
+  bibtype = "Manual",
+  title = "lagrangereg: Regression Models Based on Lagrangian and Quasi-Probability Distributions",
+  author = person("José Evandeilton", "Lopes"),
+  year = "2026",
+  note = paste("R package version", meta$Version),
+  url = "https://github.com/evandeilton/lagrangereg"
+)

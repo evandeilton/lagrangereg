@@ -1,0 +1,10 @@
+# lagrangereg 0.1.0
+
+* `lkdreg()`: Lagrangian Katz, generalized Poisson, NB1 and Poisson regression,
+  with submodels for the mean and the dispersion, zero inflation and a
+  truncated form for underdispersion.
+* `qpdreg()`: quasi-Polya type II, quasi-binomial type II, beta-binomial and
+  binomial regression for bounded counts.
+* `lagrangereg()`: common entry point for both.
+* Standard S3 methods, `lrtest()`, randomized quantile residuals, `wormplot()`,
+  `local.influence()` and `scoring.rules()`.

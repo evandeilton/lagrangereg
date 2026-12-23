@@ -3,7 +3,7 @@
 \name{wormplot}
 \alias{wormplot}
 \alias{wormplot.lagrangereg}
-\title{Detrended Q-Q (Worm) Plot of Randomized Quantile Residuals}
+\title{Worm Plot of Randomized Quantile Residuals}
 \usage{
 wormplot(object, seed = 123L, plot = TRUE, ...)
 
@@ -12,12 +12,61 @@ wormplot(object, seed = 123L, plot = TRUE, ...)
 \arguments{
 \item{object}{Fitted model of class \code{"lagrangereg"}.}
 
-\item{seed}{Optional RNG seed.}
+\item{seed}{Seed of the randomization (default 123); \code{NULL} uses the current
+state of the random number generator.}
 
-\item{plot}{Logical; if \code{TRUE}, draws the worm plot.}
+\item{plot}{Logical; if \code{TRUE} (default), draws the plot.}
 
-\item{...}{Graphical parameters passed to \code{\link[graphics:plot]{graphics::plot()}}.}
+\item{...}{Graphical parameters passed to \code{\link[graphics:plot]{graphics::plot()}}; \code{xlab}, \code{ylab}
+and \code{main} are set by the function and cannot be given.}
+}
+\value{
+Invisibly, a data frame with columns \code{theoretical}
+(\eqn{z_i}{z_i}) and \code{deviation} (\eqn{r_{(i)} - z_i}{r_(i) - z_i}).
 }
 \description{
-Detrended Q-Q (Worm) Plot of Randomized Quantile Residuals
+Detrended normal Q-Q plot (van Buuren and Fredriks, 2001) of the randomized
+quantile residuals of a fitted model.
+}
+\details{
+With the ordered residuals \eqn{r_{(i)}}{r_(i)} of
+\code{residuals(object, type = "quantile", seed = seed)} and
+\eqn{z_i = \Phi^{-1}\{p_i\}}{z_i = qnorm(p_i)}, where
+\eqn{p_i}{p_i} are the points of \code{\link[stats:ppoints]{stats::ppoints()}}, the plot shows
+\eqn{r_{(i)} - z_i}{r_(i) - z_i} against \eqn{z_i}{z_i}, with a dashed line
+at zero. A model that describes the data gives points scattered around that
+line. No pointwise bands are drawn. See \link{lagrangereg-methods} for the
+residuals, including truncated \code{\link[=lkdreg]{lkdreg()}} fits.
+}
+\examples{
+set.seed(1)
+y <- rnbinom(100, mu = 3, size = 2)
+fit <- lkdreg(y ~ 1, family = "GPD")
+fit$convergence
+w <- wormplot(fit)
+head(w)
+
+# Inappropriate hospital days (Gange et al., 1996)
+if (requireNamespace("gamlss.data", quietly = TRUE)) {
+  data("aep", package = "gamlss.data")
+  f <- cbind(noinap, los - noinap) ~ ward + year + loglos
+  bin <- qpdreg(f, data = aep, family = "Binomial")
+  qbd <- qpdreg(f, data = aep)
+  print(c(bin$convergence, qbd$convergence))
+  op <- par(mfrow = c(1, 2))
+  wormplot(bin)
+  wormplot(qbd)
+  par(op)
+}
+
+}
+\references{
+van Buuren, S. and Fredriks, M. (2001). Worm plot: a simple diagnostic
+device for modelling growth reference curves. \emph{Statistics in Medicine},
+20(8), 1259-1277. \doi{10.1002/sim.746}
+
+Gange, S. J., Munoz, A., Saez, M. and Alonso, J. (1996). Use of the
+beta-binomial distribution to model the effect of policy changes on
+appropriateness of hospital stays. \emph{Applied Statistics}, 45(3), 371-382.
+\doi{10.2307/2986094}
 }

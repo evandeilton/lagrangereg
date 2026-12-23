@@ -6,15 +6,16 @@ Authors@R: c(person(given = "José Evandeilton",
                     role = c("aut", "cre"),
                     email = "evandeilton@gmail.com",
                     comment = c(ORCID = "0009-0007-5887-4084")))
-Description: Fits regression models for bounded and unbounded discrete count data
-    based on Lagrangian and quasi-probability distributions (Consul and Famoye,
-    2006, ISBN:978-0-8176-4365-2), including Quasi-Binomial II ('QBD2'),
-    Quasi-Polya II ('QPD2'), orthogonally parameterized Lagrangian Katz ('LKD'),
-    truncated normalized LKD, and Zero-Inflated LKD ('ZILKD') models with fixed
-    or covariate-dependent dispersion ('GAMLSS'). All likelihood, analytical
-    score, analytical Hessian, trust-region Newton/EM optimization,
-    local influence, and proper scoring rule computations are implemented in
-    'C++' via 'RcppArmadillo' and linked directly to 'lagrangedist'.
+Description: Maximum likelihood regression for counts with distributions
+    described by Consul and Famoye (2006) <doi:10.1007/0-8176-4477-6>:
+    Lagrangian Katz, generalized Poisson, negative binomial and Poisson models
+    for unbounded counts, with submodels for the mean and the dispersion,
+    zero inflation and a truncated form for underdispersion, and
+    quasi-Polya and quasi-binomial (type II), beta-binomial and binomial
+    models for bounded counts. Provides likelihood ratio tests, randomized
+    quantile residuals, worm plots, local influence and proper scoring rules.
+    The computations are written in 'C++' with 'RcppArmadillo' and the headers
+    of 'lagrangedist'.
 License: MIT + file LICENSE
 URL: https://github.com/evandeilton/lagrangereg
 BugReports: https://github.com/evandeilton/lagrangereg/issues
@@ -34,6 +35,7 @@ LinkingTo:
     lagrangedist
 Suggests:
     AER,
+    aod,
     gamlss.data,
     numDeriv,
     testthat (>= 3.1.5)

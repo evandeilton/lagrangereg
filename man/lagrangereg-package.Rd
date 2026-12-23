@@ -3,9 +3,28 @@
 \docType{package}
 \name{lagrangereg-package}
 \alias{lagrangereg-package}
-\title{lagrangereg: Regression Models Based on Lagrangian and Quasi-Probability Distributions}
+\title{lagrangereg: Regression Models for Counts Based on Lagrangian and Quasi-Probability Distributions}
 \description{
-Fits regression models for bounded and unbounded discrete count data based on Lagrangian and quasi-probability distributions (Consul and Famoye, 2006, ISBN:978-0-8176-4365-2), including Quasi-Binomial II ('QBD2'), Quasi-Polya II ('QPD2'), orthogonally parameterized Lagrangian Katz ('LKD'), truncated normalized LKD, and Zero-Inflated LKD ('ZILKD') models with fixed or covariate-dependent dispersion ('GAMLSS'). All likelihood, analytical score, analytical Hessian, trust-region Newton/EM optimization, local influence, and proper scoring rule computations are implemented in 'C++' via 'RcppArmadillo' and linked directly to 'lagrangedist'.
+Maximum likelihood regression for counts with the distributions described by
+Consul and Famoye (2006), evaluated through the package \pkg{lagrangedist}.
+}
+\details{
+\describe{
+\item{Unbounded counts, \code{\link[=lkdreg]{lkdreg()}}}{Lagrangian Katz, generalized Poisson,
+negative binomial of type 1 and Poisson, with submodels for the mean and
+the dispersion, optional zero inflation and a truncated form for
+underdispersion.}
+\item{Bounded counts, \code{\link[=qpdreg]{qpdreg()}}}{quasi-Polya and quasi-binomial of type
+II, beta-binomial and binomial.}
+}
+\code{\link[=lagrangereg]{lagrangereg()}} calls one of the two according to the family. Fitted models
+have the methods of \link{lagrangereg-methods} and the functions \code{\link[=lrtest]{lrtest()}},
+\code{\link[=local.influence]{local.influence()}}, \code{\link[=scoring.rules]{scoring.rules()}} and \code{\link[=wormplot]{wormplot()}}. The optimizer
+settings and convergence codes are described in \code{\link[=lagrangereg.control]{lagrangereg.control()}}.
+}
+\references{
+Consul, P. C. and Famoye, F. (2006). \emph{Lagrangian Probability Distributions}.
+Birkhauser, Boston. \doi{10.1007/0-8176-4477-6}
 }
 \seealso{
 Useful links:

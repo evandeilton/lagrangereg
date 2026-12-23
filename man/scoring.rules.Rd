@@ -3,7 +3,7 @@
 \name{scoring.rules}
 \alias{scoring.rules}
 \alias{scoring.rules.lagrangereg}
-\title{Proper Scoring Rules (Log-Score, Brier/DSS, Ranked Probability Score) in C++}
+\title{Proper Scoring Rules for Fitted Models}
 \usage{
 scoring.rules(object, newdata = NULL, y.new = NULL, ...)
 
@@ -12,12 +12,86 @@ scoring.rules(object, newdata = NULL, y.new = NULL, ...)
 \arguments{
 \item{object}{Fitted model of class \code{"lagrangereg"}.}
 
-\item{newdata}{Optional data frame for out-of-sample evaluation.}
+\item{newdata, y.new}{Not used.}
 
-\item{y.new}{Optional response vector for out-of-sample evaluation.}
-
-\item{...}{Additional arguments.}
+\item{...}{Not used.}
+}
+\value{
+A list with one-column matrices of scores per observation and their
+means: \code{log.score}, \code{rps}, \code{mean.log.score} and \code{mean.rps}, and \code{brier}
+and \code{mean.brier} for \code{\link[=qpdreg]{qpdreg()}} or \code{dss} and \code{mean.dss} for \code{\link[=lkdreg]{lkdreg()}}.
+Rows of a \code{\link[=qpdreg]{qpdreg()}} fit without trials are omitted.
 }
 \description{
-Proper Scoring Rules (Log-Score, Brier/DSS, Ranked Probability Score) in C++
+Scores of the fitted predictive distributions at the observed counts
+(Gneiting and Raftery, 2007; Czado, Gneiting and Held, 2009), negatively
+oriented: smaller values are better.
+}
+\details{
+With \eqn{P_i}{P_i} the fitted mass function, \eqn{F_i}{F_i} its
+distribution function and \eqn{y_i}{y_i} the count:
+\describe{
+\item{logarithmic score}{\eqn{-\log P_i(y_i)}{-log P_i(y_i)}.}
+\item{ranked probability score}{\eqn{\sum_k \{F_i(k) - I(y_i \le k)\}^2}{sum_k (F_i(k) - I(y_i <= k))^2}.
+For bounded counts the sum is over
+\eqn{k = 0, \ldots, n_i - 1}{k = 0, ..., n_i - 1}. For unbounded counts
+it starts at 0 and stops at the first
+\eqn{k \ge y_i}{k >= y_i} with
+\eqn{1 - F_i(k) < 10^{-8}}{1 - F_i(k) < 1e-8}, and at the latest at the
+larger of \eqn{y_i + 15}{y_i + 15} and the mean plus 8 standard
+deviations.}
+\item{Brier (quadratic) score, bounded counts only}{\eqn{\sum_{k=0}^{n_i} \{P_i(k) - I(y_i = k)\}^2}{sum_{k=0}^{n_i} (P_i(k) - I(y_i = k))^2}.}
+\item{Dawid-Sebastiani score, unbounded counts only}{\eqn{\log \sigma_i^2 + (y_i - m_i)^2/\sigma_i^2}{log sigma_i^2 + (y_i - m_i)^2 / sigma_i^2},
+with \eqn{m_i = (1 - \pi_i)\mu_i^*}{m_i = (1 - pi_i) mu*_i} and
+\eqn{\sigma_i^2 = (1 - \pi_i)(v_i^* + \pi_i \mu_i^{*2})}{sigma_i^2 = (1 - pi_i) (v*_i + pi_i mu*_i^2)},
+where \eqn{\mu_i^*}{mu*_i} and \eqn{v_i^*}{v*_i} are
+\eqn{\mu_i}{mu_i} and \eqn{\phi_i\mu_i}{phi_i mu_i}, or the mean and
+variance of the truncated distribution when \code{regime = "truncated"}.}
+}
+The scores are computed on the data of the fit: \code{newdata} and \code{y.new} are
+not used.
+
+For \code{\link[=lkdreg]{lkdreg()}}, the distribution is truncated only when
+\code{regime = "truncated"}. For a fit with \code{regime = "auto"} whose likelihood is
+truncated (\eqn{\phi_i < \phi_{\min}}{phi_i < phi_min} or \code{t.cap} given) the
+scores use the formula without truncation, and the logarithmic scores do not
+add up to \code{-logLik(object)}; fit with \code{regime = "truncated"}, which has the
+same likelihood.
+}
+\examples{
+set.seed(1)
+y <- rnbinom(100, mu = 3, size = 2)
+fit <- lkdreg(y ~ 1, family = "GPD")
+fit$convergence
+sc <- scoring.rules(fit)
+c(log = sc$mean.log.score, rps = sc$mean.rps, dss = sc$mean.dss)
+
+# Inappropriate hospital days (Gange et al., 1996)
+if (requireNamespace("gamlss.data", quietly = TRUE)) {
+  data("aep", package = "gamlss.data")
+  f <- cbind(noinap, los - noinap) ~ ward + year + loglos
+  fits <- list(Binomial = qpdreg(f, data = aep, family = "Binomial"),
+               BetaBinomial = qpdreg(f, data = aep, family = "BetaBinomial"),
+               QBD2 = qpdreg(f, data = aep))
+  print(sapply(fits, function(m) m$convergence))
+  print(sapply(fits, function(m) {
+    sc <- scoring.rules(m)
+    c(log = sc$mean.log.score, brier = sc$mean.brier, rps = sc$mean.rps)
+  }))
+}
+
+}
+\references{
+Gneiting, T. and Raftery, A. E. (2007). Strictly proper scoring rules,
+prediction, and estimation. \emph{Journal of the American Statistical
+Association}, 102(477), 359-378. \doi{10.1198/016214506000001437}
+
+Czado, C., Gneiting, T. and Held, L. (2009). Predictive model assessment for
+count data. \emph{Biometrics}, 65(4), 1254-1261.
+\doi{10.1111/j.1541-0420.2009.01191.x}
+
+Gange, S. J., Munoz, A., Saez, M. and Alonso, J. (1996). Use of the
+beta-binomial distribution to model the effect of policy changes on
+appropriateness of hospital stays. \emph{Applied Statistics}, 45(3), 371-382.
+\doi{10.2307/2986094}
 }

@@ -1,32 +1,107 @@
-#' Orthogonally Parameterized Lagrangian Katz (LKD) and ZILKD Regression
+#' Lagrangian Katz (LKD) Regression with Optional Zero Inflation
 #'
-#' Fits regression models for count data \eqn{Y_i \in \{0, 1, 2, \dots\}} using
-#' the orthogonally parameterized Lagrangian Katz (`"LKD"`), Generalized Poisson
-#' (`"GPD"`), Negative Binomial Type 1 (`"NB1"`), or Poisson (`"Poisson"`)
-#' families with fixed or varying dispersion (`formula.phi`), optional
-#' zero-inflation (`formula.zi`), and truncated normalized underdispersion
-#' (`regime = "truncated"` or `"auto"`).
-#'
-#' @param formula Two-sided formula specifying the log-mean submodel
-#'   \eqn{\log \mu_i = x_i^\top \gamma}.
-#' @param formula.phi One-sided formula specifying the log-dispersion submodel
-#'   \eqn{\log \phi_i = z_i^\top \delta} (default `~ 1`).
-#' @param formula.zi Optional one-sided formula specifying the logit zero-inflation
-#'   submodel \eqn{\mathrm{logit}(\pi_i) = v_i^\top \alpha} (default `NULL`).
-#' @param data Optional data frame containing the variables in the model.
-#' @param subset Optional subset specification.
-#' @param na.action Function indicating what should happen when data contain `NA`s.
-#' @param offset Optional numeric offset vector for the log-mean linear predictor.
-#' @param family One of `"LKD"`, `"GPD"`, `"NB1"`, or `"Poisson"`.
-#' @param regime Support regime: `"auto"` (default), `"full"`, or `"truncated"`.
-#' @param t.cap Optional positive integer truncation cap.
-#' @param control Control list created by [lagrangereg.control()].
-#' @param ... Arguments of [lagrangereg.control()], which override those in
-#'   `control`. Other arguments are an error.
+#' Fits regression models for counts \eqn{Y_i \in \{0, 1, 2, \ldots\}}{Y_i in {0, 1, 2, ...}}
+#' by maximum likelihood: Lagrangian Katz (`"LKD"`), generalized Poisson
+#' (`"GPD"`), negative binomial of type 1 (`"NB1"`) and Poisson (`"Poisson"`),
+#' with a submodel for the mean, a submodel for the dispersion, an optional
+#' zero-inflation submodel and, for dispersion below the domain on all
+#' non-negative integers, a truncated and normalized mass function.
 #'
 #' @details
-#' Zero-inflated models start with a few EM iterations and continue with Newton
-#' steps on the observed-data log-likelihood.
+#' ## Distribution
+#' The Lagrangian Katz distribution (Consul and Famoye, 2006, Chapter 12) is
+#' used with mean parameter \eqn{\mu > 0}{mu > 0}, dispersion
+#' \eqn{\phi > 0}{phi > 0} and shape \eqn{\beta}{beta}, as in
+#' [lagrangedist::dlkd()]. With
+#' \deqn{w = \sqrt{(1 - \beta)/\phi}, \quad a = \mu w, \quad
+#'   b = 1 - \beta - w,}{w = sqrt((1 - beta)/phi), a = mu w, b = 1 - beta - w,}
+#' the mass function is
+#' \deqn{P(y) = \frac{a^{I(y \ge 1)}}{y!}
+#'   \prod_{j=1}^{y-1} (a + b y + \beta j)
+#'   \exp\{(a + b y)\,\psi(\beta)\},}{P(y) = a^I(y >= 1) / y! * prod_{j=1}^{y-1} (a + b y + beta j) * exp((a + b y) psi(beta)),}
+#' for \eqn{y = 0, 1, 2, \ldots}{y = 0, 1, 2, ...}, with
+#' \eqn{\psi(\beta) = \log(1 - \beta)/\beta}{psi(beta) = log(1 - beta)/beta},
+#' \eqn{\psi(0) = -1}{psi(0) = -1}, and empty products equal to 1. The
+#' regression uses \eqn{0 \le \beta < 1}{0 <= beta < 1}: at fixed
+#' \eqn{(\mu, \phi)}{(mu, phi)} the mass function is unchanged when
+#' \eqn{\beta}{beta} is replaced by
+#' \eqn{-\beta/(1 - \beta)}{-beta/(1 - beta)} (Consul and Famoye, 2006,
+#' p. 241), so negative values add no distributions.
+#'
+#' ## Mean, variance and the domain
+#' When
+#' \deqn{\phi \ge \phi_{\min}(\beta) = \max\{1 - \beta,\; 1/(1 - \beta)\},}{phi >= phi_min(beta) = max(1 - beta, 1/(1 - beta)),}
+#' the formula is a mass function on all non-negative integers with
+#' \eqn{E(Y) = \mu}{E(Y) = mu} and
+#' \eqn{\mathrm{Var}(Y) = \phi\mu}{Var(Y) = phi mu}. Below this bound, which
+#' includes every underdispersed case \eqn{\phi < 1}{phi < 1}, the factors of
+#' the product are positive only up to
+#' \deqn{x_{\max} = \max\{1,\; \lceil (a + \beta)/(-b) \rceil - 1\},}{xmax = max(1, ceiling((a + beta)/(-b)) - 1),}
+#' and the model is the mass function restricted to
+#' \eqn{\{0, \ldots, t\}}{0, ..., t} and divided by its sum over that set,
+#' \eqn{t = \min(x_{\max},}{t = min(xmax,} `t.cap`\eqn{)}{)}. For this
+#' truncated distribution **\eqn{\mu}{mu} is not the mean and
+#' \eqn{\phi\mu}{phi mu} is not the variance**; the difference is small when
+#' \eqn{x_{\max}}{xmax} is far in the upper tail and can be large for small
+#' \eqn{\mu}{mu} or \eqn{\phi}{phi}. The components `mu` and `fitted.values`
+#' and the predictions of the fit are built from \eqn{\mu_i}{mu_i}, not from
+#' the mean of the truncated distribution.
+#'
+#' ## Families and submodels
+#' The linear predictors are, with covariate vectors \eqn{x_i}{x_i},
+#' \eqn{z_i}{z_i}, \eqn{v_i}{v_i} from `formula`, `formula.phi` and
+#' `formula.zi`, and offset \eqn{o_i}{o_i},
+#' \deqn{\log \mu_i = x_i^\top \gamma + o_i.}{log mu_i = x_i' gamma + o_i.}
+#'
+#' | `family` | dispersion submodel | shape | distribution |
+#' |---|---|---|---|
+#' | `"Poisson"` | none, \eqn{\phi = 1}{phi = 1} | \eqn{\beta = 0}{beta = 0} | Poisson |
+#' | `"NB1"` | \eqn{\log(\phi_i - 1) = z_i^\top\delta}{log(phi_i - 1) = z_i' delta} | \eqn{\beta_i = 1 - 1/\phi_i}{beta_i = 1 - 1/phi_i} (\eqn{b = 0}{b = 0}) | negative binomial, type 1 |
+#' | `"GPD"` | \eqn{\log\phi_i = z_i^\top\delta}{log phi_i = z_i' delta} | \eqn{\beta = 0}{beta = 0} | generalized Poisson |
+#' | `"LKD"` | \eqn{\log\phi_i = z_i^\top\delta}{log phi_i = z_i' delta} | \eqn{\mathrm{logit}\,\beta = \eta_\beta}{logit beta = eta.beta}, constant | Lagrangian Katz |
+#'
+#' The NB1 mass function is `dnbinom(y, size = mu/(phi - 1), prob = 1/phi)`.
+#' The generalized Poisson has
+#' \eqn{\theta = \mu/\sqrt{\phi}}{theta = mu/sqrt(phi)} and
+#' \eqn{\lambda = 1 - 1/\sqrt{\phi}}{lambda = 1 - 1/sqrt(phi)} in the
+#' notation of Consul and Famoye (2006, Chapter 9). The nesting is: Poisson
+#' within every family; GPD within LKD as
+#' \eqn{\eta_\beta \to -\infty}{eta.beta -> -Inf}; and NB1 with constant
+#' dispersion within LKD as the case
+#' \eqn{\phi = 1/(1 - \beta)}{phi = 1/(1 - beta)}. An NB1 model with
+#' covariates in `formula.phi` is not nested in an LKD model, whose shape is
+#' constant.
+#'
+#' With `formula.zi` the response follows the mixture (Lambert, 1992)
+#' \deqn{P(Y_i = y) = \pi_i I(y = 0) + (1 - \pi_i) P_i(y), \quad
+#'   \mathrm{logit}(\pi_i) = v_i^\top \alpha,}{P(Y_i = y) = pi_i I(y = 0) + (1 - pi_i) P_i(y),  logit(pi_i) = v_i' alpha,}
+#' where \eqn{P_i}{P_i} is the (possibly truncated) count distribution.
+#'
+#' ## Regime
+#' \describe{
+#'   \item{`"auto"`}{An observation is evaluated with the truncated mass
+#'     function when \eqn{\phi_i < \phi_{\min}(\beta_i)}{phi_i < phi_min(beta_i)}
+#'     or `t.cap` is given, and on all non-negative integers otherwise.}
+#'   \item{`"full"`}{The non-truncated model: the parameters of `"GPD"` and
+#'     `"LKD"` are restricted to
+#'     \eqn{\phi_i (1 - \beta) \ge 1}{phi_i (1 - beta) >= 1}, which excludes
+#'     underdispersion, and `t.cap` is not used.}
+#'   \item{`"truncated"`}{Every observation of `"GPD"` and `"LKD"` is evaluated
+#'     with the truncated form, which coincides with the non-truncated one when
+#'     \eqn{\phi_i \ge \phi_{\min}}{phi_i >= phi_min} and `t.cap` is `NULL`.
+#'     The likelihood is therefore that of `"auto"`; [residuals()],
+#'     [scoring.rules()] and [wormplot()] differ, see those pages.}
+#' }
+#' For `"Poisson"` and `"NB1"` the support is truncated only when `t.cap` is
+#' given and `regime` is not `"full"`. Unless `regime = "full"`, counts larger
+#' than `t.cap` have probability zero, so that such data give an error.
+#'
+#' ## Estimation
+#' The log-likelihood is maximized by a trust-region Newton method with
+#' analytic score and Hessian. Zero-inflated models start with a few EM
+#' iterations and continue with Newton steps on the observed-data
+#' log-likelihood. Starting values come from a Poisson GLM, moment values of
+#' the dispersion and the fits of submodels.
 #'
 #' Every model is also started from the fits of its submodels, and the best point
 #' found is returned. Up to 1e-8, its log-likelihood is therefore not below that of
@@ -49,10 +124,157 @@
 #' tolerance of 1e-12, so at a parameter value where the support size changes the
 #' log-likelihood is the one-sided limit.
 #'
-#' @return An object of class `c("lkdreg", "lagrangereg")`. The components
-#'   `convergence` and `message` describe the solution; the codes are listed in
-#'   [lagrangereg.control()]. Standard errors that are undefined at the solution
-#'   are `NA` in `vcov`.
+#' ## Data
+#' The response must hold non-negative integers; non-integer values are
+#' truncated toward zero without a warning. The variables of `formula.phi`
+#' and `formula.zi` are taken from `data`; a missing value in a variable that
+#' appears only in these formulas gives an error.
+#'
+#' @param formula Two-sided formula of the log-mean submodel. It may contain
+#'   [stats::offset()] terms.
+#' @param formula.phi One-sided formula of the dispersion submodel (default
+#'   `~ 1`). Not used by `"Poisson"`.
+#' @param formula.zi Optional one-sided formula of the logit zero-inflation
+#'   submodel (default `NULL`, no zero inflation).
+#' @param data Data frame containing the variables in the model. Optional, but
+#'   required when `formula.phi` or `formula.zi` has variables that are not in
+#'   `formula`.
+#' @param subset Optional subset specification.
+#' @param na.action Function applied to the model frame of `formula` when the
+#'   data contain `NA`s.
+#' @param offset Optional numeric offset of the log-mean linear predictor.
+#' @param family One of `"LKD"` (default), `"GPD"`, `"NB1"` or `"Poisson"`.
+#' @param regime Support regime: `"auto"` (default), `"full"` or
+#'   `"truncated"`; see Details.
+#' @param t.cap Optional positive integer, an upper limit of the support; `NULL`
+#'   (default) for none.
+#' @param control Control list created by [lagrangereg.control()].
+#' @param ... Arguments of [lagrangereg.control()], which override those in
+#'   `control`. Other arguments are an error.
+#'
+#' @return
+#' An object of class `c("lkdreg", "lagrangereg")`, a list with components
+#' \item{call}{the matched call.}
+#' \item{family, regime}{character, as given.}
+#' \item{model.type}{`"count"`.}
+#' \item{t.cap}{the truncation cap, or `NULL`.}
+#' \item{zero.inflated}{logical.}
+#' \item{coefficients}{list of named numeric vectors `mean`
+#'   (\eqn{\gamma}{gamma}), `dispersion` (\eqn{\delta}{delta}), `shape`
+#'   (`eta.beta`, for `"LKD"`) and `zero` (\eqn{\alpha}{alpha}); absent parts
+#'   have length zero.}
+#' \item{par}{all estimates in one vector, with names prefixed `phi:`,
+#'   `shape:` and `zi:`.}
+#' \item{vcov}{covariance matrix from the inverse observed information, with
+#'   `NA` where the Wald standard error is undefined.}
+#' \item{hessian}{observed Hessian of the log-likelihood at `par`.}
+#' \item{cond.hess}{2-norm condition number of the negative Hessian.}
+#' \item{fitted.values}{\eqn{(1 - \pi_i)\mu_i}{(1 - pi_i) mu_i}. This is the
+#'   mean of the response only for observations that are not truncated.}
+#' \item{mu, phi, pi}{numeric vectors of fitted
+#'   \eqn{\mu_i}{mu_i}, \eqn{\phi_i}{phi_i} and \eqn{\pi_i}{pi_i}.}
+#' \item{beta}{fitted shape: a scalar for `"LKD"`, a vector for `"NB1"`, 0
+#'   otherwise.}
+#' \item{linear.predictors}{\eqn{\log \mu_i}{log mu_i}, including the offset.}
+#' \item{logLik, AIC, BIC}{maximized log-likelihood and information criteria.}
+#' \item{df, nobs}{number of parameters and of observations.}
+#' \item{iterations}{integer, iterations of the run that gave the solution.}
+#' \item{convergence, message}{code (0 to 7) and its description; see
+#'   [lagrangereg.control()].}
+#' \item{wald}{list used for the covariance matrix: `code`, logical vectors
+#'   `affected` (parameters with undefined standard error) and `dropped`
+#'   (parameters held fixed in the inversion), and `wall.curvature` (matrix, or
+#'   `NULL`).}
+#' \item{y, X, Z.phi, V.zi, offset}{response, design matrices and offset.}
+#' \item{terms, formula, formula.phi, formula.zi, model}{terms, formulas and
+#'   model frame.}
+#' \item{control}{the control list used.}
+#'
+#' @references
+#' Consul, P. C. and Famoye, F. (2006). *Lagrangian Probability Distributions*.
+#' Birkhauser, Boston. \doi{10.1007/0-8176-4477-6}
+#'
+#' Lambert, D. (1992). Zero-inflated Poisson regression, with an application to
+#' defects in manufacturing. *Technometrics*, 34(1), 1-14.
+#' \doi{10.2307/1269547}
+#'
+#' Deb, P. and Trivedi, P. K. (1997). Demand for medical care by the elderly: a
+#' finite mixture approach. *Journal of Applied Econometrics*, 12(3), 313-336.
+#' \doi{10.1002/(SICI)1099-1255(199705)12:3<313::AID-JAE440>3.0.CO;2-G}
+#'
+#' Cameron, A. C. and Trivedi, P. K. (1986). Econometric models based on count
+#' data: comparisons and applications of some estimators and tests. *Journal of
+#' Applied Econometrics*, 1(1), 29-53. \doi{10.1002/jae.3950010104}
+#'
+#' @seealso [qpdreg()] for bounded counts; [lagrangereg-methods];
+#'   [lrtest()]; [dlkd()][lagrangedist::dlkd] and
+#'   [dzilkd()][lagrangedist::dzilkd] of the package \pkg{lagrangedist}.
+#'
+#' @examples
+#' # Simulated overdispersed counts with a dispersion covariate
+#' set.seed(1)
+#' d <- data.frame(x = rnorm(500), z = rbinom(500, 1, 0.5))
+#' d$y <- lagrangedist::rlkd(500, mu = exp(1 + 0.4 * d$x),
+#'                           phi = exp(1.2 + 0.6 * d$z), beta = 0.6)
+#' gpd <- lkdreg(y ~ x, ~ z, data = d, family = "GPD")
+#' lkd <- lkdreg(y ~ x, ~ z, data = d)
+#' summary(lkd)
+#' c(GPD = gpd$convergence, LKD = lkd$convergence)
+#' lrtest(gpd, lkd)
+#' new <- data.frame(x = c(-1, 0, 1), z = 0)
+#' predict(lkd, newdata = new, type = "mean")
+#' head(residuals(lkd, type = "quantile", seed = 1))
+#'
+#' # Underdispersed counts: truncated model, mu is not the mean
+#' y <- rbinom(200, 1, 0.4)
+#' fit <- lkdreg(y ~ 1, family = "GPD", regime = "truncated")
+#' c(mu = fit$mu[1], phi = fit$phi[1], logLik = fit$logLik,
+#'   code = fit$convergence)
+#' p <- lagrangedist::dlkd(0:100, fit$mu[1], fit$phi[1], truncate = TRUE)
+#' c(model.mean = sum(0:100 * p), sample.mean = mean(y))
+#'
+#' # Physician office visits of persons aged 66 and over in the US National
+#' # Medical Expenditure Survey of 1987-1988 (Deb and Trivedi, 1997)
+#' if (requireNamespace("AER", quietly = TRUE)) {
+#'   data("NMES1988", package = "AER")
+#'   f <- visits ~ health + chronic + insurance
+#'   gp <- lkdreg(f, data = NMES1988, family = "GPD")
+#'   zigp <- lkdreg(f, formula.zi = ~ chronic + insurance, data = NMES1988,
+#'                  family = "GPD")
+#'   zilkd <- lkdreg(f, formula.zi = ~ chronic + insurance, data = NMES1988)
+#'   print(summary(zigp))
+#'   print(c(GPD = gp$logLik, ZIGPD = zigp$logLik, ZILKD = zilkd$logLik))
+#'   # Code 7 for ZILKD means that eta.beta runs to -Inf (beta = 0): the fit is
+#'   # the limit given by ZIGPD, and eta.beta has no standard error
+#'   print(c(GPD = gp$convergence, ZIGPD = zigp$convergence,
+#'           ZILKD = zilkd$convergence))
+#'   print(zilkd$message)
+#'   print(lrtest(gp, zigp))
+#'   new <- data.frame(health = factor("poor", levels(NMES1988$health)),
+#'                     chronic = 0:3,
+#'                     insurance = factor("yes", levels(NMES1988$insurance)))
+#'   print(predict(zigp, newdata = new, type = "zero"))
+#'   print(predict(zigp, newdata = new, type = "response"))
+#' }
+#'
+#' # Doctor visits in two weeks, Australian Health Survey 1977-1978
+#' # (Cameron and Trivedi, 1986)
+#' if (requireNamespace("AER", quietly = TRUE)) {
+#'   data("DoctorVisits", package = "AER")
+#'   f <- visits ~ gender + age + illness + reduced
+#'   pois <- lkdreg(f, data = DoctorVisits, family = "Poisson")
+#'   gp <- lkdreg(f, data = DoctorVisits, family = "GPD")
+#'   nb <- lkdreg(f, data = DoctorVisits, family = "NB1")
+#'   zi <- lkdreg(f, formula.zi = ~ illness, data = DoctorVisits,
+#'                family = "GPD")
+#'   print(sapply(list(Poisson = pois, GPD = gp, NB1 = nb, ZIGPD = zi),
+#'                function(m) c(logLik = m$logLik, AIC = m$AIC,
+#'                              code = m$convergence)))
+#'   print(lrtest(pois, gp))
+#'   r <- residuals(zi, type = "quantile", seed = 1)
+#'   print(summary(r))
+#' }
+#'
 #' @export
 lkdreg <- function(formula,
                    formula.phi = ~ 1,

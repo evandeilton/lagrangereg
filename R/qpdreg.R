@@ -1,53 +1,232 @@
-#' Quasi-Binomial II and Quasi-Polya II Bounded Count Regression
+#' Quasi-Binomial II and Quasi-Polya II Regression for Bounded Counts
 #'
-#' Fits regression models for bounded count / discrete proportion responses
-#' \eqn{Y_i \in \{0, 1, \dots, n_i\}} using the Quasi-Binomial II (`"QBD2"`),
-#' Quasi-Polya II (`"QPD2"`), Beta-Binomial (`"BetaBinomial"`), or Binomial
-#' (`"Binomial"`) families with exact orthogonal mean \eqn{E[Y_i] = n_i p_i}.
+#' Fits regression models by maximum likelihood for counts
+#' \eqn{Y_i \in \{0, 1, \ldots, n_i\}}{Y_i in {0, 1, ..., n_i}}: quasi-binomial
+#' of type II (`"QBD2"`), quasi-Polya of type II (`"QPD2"`), beta-binomial
+#' (`"BetaBinomial"`) and binomial (`"Binomial"`), with mean
+#' \eqn{E(Y_i) = n_i p_i}{E(Y_i) = n_i p_i}.
 #'
-#' @param formula Two-sided formula with `cbind(successes, failures) ~ ...`
-#'   specifying the mean proportion submodel.
-#' @param formula.s One-sided formula specifying the dispersion submodel
-#'   (default `~ 1`).
-#' @param data Optional data frame containing the variables in the model.
+#' @details
+#' ## Distribution
+#' With \eqn{n}{n} trials, mean proportion \eqn{p}{p}, \eqn{q = 1 - p}{q = 1 - p}
+#' and dispersion parameters \eqn{s}{s} and \eqn{r}{r}, the quasi-Polya
+#' distribution of type II (Consul and Famoye, 2006, Section 4.5) is, as in
+#' [lagrangedist::dqpd2()],
+#' \deqn{P(y) = {n \choose y} p^{I(y \ge 1)} q^{I(y \le n - 1)}
+#'   \frac{A_y B_{n-y}}{\prod_{j=1}^{n-1} (1 + n s + j r)},
+#'   \quad y = 0, \ldots, n,}{P(y) = choose(n, y) p^I(y >= 1) q^I(y <= n-1) A_y B_(n-y) / prod_{j=1}^{n-1} (1 + n s + j r),  y = 0, ..., n,}
+#' \deqn{A_y = \prod_{j=1}^{y-1} (p + y s + j r), \quad
+#'   B_k = \prod_{j=1}^{k-1} (q + k s + j r),}{A_y = prod_{j=1}^{y-1} (p + y s + j r),  B_k = prod_{j=1}^{k-1} (q + k s + j r),}
+#' with empty products equal to 1. The mean is \eqn{n p}{n p} for all
+#' admissible \eqn{(s, r)}{(s, r)}.
+#'
+#' | `family` | \eqn{s}{s} | \eqn{r}{r} | distribution |
+#' |---|---|---|---|
+#' | `"Binomial"` | 0 | 0 | binomial |
+#' | `"BetaBinomial"` | 0 | \eqn{e^{\eta_r} > 0}{exp(eta_r) > 0} | beta-binomial with shapes \eqn{p/r}{p/r}, \eqn{q/r}{q/r} |
+#' | `"QBD2"` | submodel | 0 | quasi-binomial of type II |
+#' | `"QPD2"` | submodel | constant | quasi-Polya of type II |
+#'
+#' Binomial is nested in the other three families, and beta-binomial and
+#' QBD-II are nested in QPD-II.
+#'
+#' ## Admissible parameters
+#' For \eqn{n \ge 2}{n >= 2} and \eqn{m = \min(p, q)}{m = min(p, q)}, the fit
+#' uses the parameters that satisfy
+#' \deqn{1 + n s + r > 0, \quad 1 + n s + (n - 1) r > 0,}{1 + n s + r > 0,  1 + n s + (n - 1) r > 0,}
+#' and, unless \eqn{s \ge 0}{s >= 0} and \eqn{r \ge 0}{r >= 0},
+#' \deqn{m + n s + r > 0, \quad m + n s + (n - 1) r > 0, \quad
+#'   m + 2 s + r > 0.}{m + n s + r > 0,  m + n s + (n - 1) r > 0,  m + 2 s + r > 0.}
+#' These conditions are sufficient for all factors of the mass function to be
+#' positive. For QBD-II they hold when \eqn{s > -m/n}{s > -m/n}, a sufficient
+#' condition for a valid mass function.
+#'
+#' ## Submodels and links
+#' The mean proportion has
+#' \eqn{g(p_i) = x_i^\top \beta + o_i}{g(p_i) = x_i' beta + o_i} with offset
+#' \eqn{o_i}{o_i} and \eqn{g}{g} given by `link` (`"cauchit"`:
+#' \eqn{p = 1/2 + \arctan(\eta)/\pi}{p = 1/2 + atan(eta)/pi}; `"cloglog"`:
+#' \eqn{p = 1 - e^{-e^{\eta}}}{p = 1 - exp(-exp(eta))}). The predictor of
+#' \eqn{s}{s} is \eqn{\zeta_i = z_i^\top\delta}{zeta_i = z_i' delta}, from
+#' `formula.s`, and `link.s` sets \eqn{s_i}{s_i} as follows, with
+#' \eqn{q_i = 1 - p_i}{q_i = 1 - p_i}.
+#' \describe{
+#'   \item{`"softmin"`}{\eqn{s_i = (m_\tau(p_i)/n_i)(e^{\zeta_i} - 1)}{s_i = (m_tau(p_i)/n_i) (exp(zeta_i) - 1)},
+#'     with the smooth minimum
+#'     \eqn{m_\tau(p) = (p^{-\tau} + q^{-\tau})^{-1/\tau} \le \min(p, q)}{m_tau(p) = (p^-tau + q^-tau)^(-1/tau) <= min(p, q)},
+#'     where \eqn{\tau}{tau} is `tau`. Every real
+#'     \eqn{\zeta_i}{zeta_i} gives
+#'     \eqn{s_i > -m_\tau(p_i)/n_i}{s_i > -m_tau(p_i)/n_i}.}
+#'   \item{`"poly"`}{\eqn{s_i = (p_i q_i/n_i)(e^{\zeta_i} - 1)}{s_i = (p_i q_i/n_i) (exp(zeta_i) - 1)},
+#'     the case \eqn{\tau = 1}{tau = 1} of `"softmin"`.}
+#'   \item{`"identity"`}{\eqn{s_i = \zeta_i}{s_i = zeta_i}, restricted by the
+#'     conditions above.}
+#'   \item{`"log"`}{\eqn{s_i = e^{\zeta_i} > 0}{s_i = exp(zeta_i) > 0}.}
+#' }
+#' In QPD-II the parameter \eqn{r}{r} is constant, \eqn{r = \eta_r}{r = eta_r}
+#' with `link.r = "identity"` and \eqn{r = e^{\eta_r}}{r = exp(eta_r)} with
+#' `link.r = "log"`. Beta-binomial always uses the log link for \eqn{r}{r}, so
+#' that its coefficient `r:(Intercept)` is \eqn{\log r}{log r}; `link.r`,
+#' `link.s` and `formula.s` do not apply to it or to the binomial.
+#'
+#' ## Symmetry in (s, r)
+#' The parameters \eqn{(s, r)}{(s, r)} and \eqn{(s + r, -r)}{(s + r, -r)} give
+#' the same distribution. With `link.r = "identity"` the solution with
+#' \eqn{r \ge 0}{r >= 0} is reported when the link of \eqn{s}{s} can represent
+#' \eqn{s + r}{s + r}: `link.s = "identity"` with a constant in `formula.s`,
+#' and `link.s = "log"` with constant \eqn{s}{s} and
+#' \eqn{s + r > 0}{s + r > 0}. The other links do not have this symmetry.
+#'
+#' ## Estimation
+#' The log-likelihood is maximized by a trust-region Newton method with
+#' analytic score and Hessian, with a logarithmic barrier for solutions on a
+#' face of the admissible region under identity links. With
+#' `vcov.type = "expected"` the expected Fisher information, computed exactly
+#' over the support, gives the covariance matrix.
+#'
+#' Every model is also started from the fits of its submodels, and the best point
+#' found is returned. Up to 1e-8, its log-likelihood is therefore not below that of
+#' these submodels fitted with the same data, links and settings: Quasi-Binomial II
+#' (\eqn{r = 0}{r = 0}) and Beta-Binomial (\eqn{s = 0}{s = 0}) within QPD-II, a
+#' constant dispersion submodel within `formula.s` (when it contains the
+#' constant), and Binomial within all families. This does not imply that the
+#' global maximum is found.
+#'
+#' ## Data
+#' Rows with zero trials have no effect on the fit and are not counted in
+#' `nobs`, as in [stats::glm()]. Non-integer counts are truncated toward zero
+#' without a warning. The variables of `formula.s` are taken from `data`; a
+#' missing value in a variable that appears only there gives an error. Predictors of \eqn{s}{s} and \eqn{r}{r} on a log-type link
+#' are restricted to \eqn{[-10^5, 30]}{[-1e5, 30]}. There is no zero inflation.
+#'
+#' @param formula Two-sided formula `cbind(successes, failures) ~ ...` of the
+#'   mean proportion submodel.
+#' @param formula.s One-sided formula of the submodel of \eqn{s}{s} (default
+#'   `~ 1`).
+#' @param data Data frame containing the variables in the model. Optional, but
+#'   required when `formula.s` has variables that are not in `formula`.
 #' @param subset Optional subset specification.
-#' @param na.action Function indicating what should happen when data contain `NA`s.
-#' @param offset Optional numeric offset vector for the mean linear predictor.
-#' @param family One of `"QBD2"`, `"QPD2"`, `"BetaBinomial"`, or `"Binomial"`.
-#' @param link Mean link function: `"logit"` (default), `"probit"`, `"cloglog"`,
+#' @param na.action Function applied to the model frame of `formula` when the
+#'   data contain `NA`s.
+#' @param offset Optional numeric offset of the mean linear predictor.
+#' @param family One of `"QBD2"` (default), `"QPD2"`, `"BetaBinomial"` or
+#'   `"Binomial"`.
+#' @param link Mean link function: `"logit"` (default), `"probit"`, `"cloglog"`
 #'   or `"cauchit"`.
-#' @param link.s Dispersion link for `s`: `"softmin"` (default, Theorem 4
-#'   unconstrained C-infinity link), `"poly"`, `"identity"`, or `"log"`.
-#' @param link.r Dispersion link for `r` (used in `"QPD2"`): `"identity"`
-#'   (default) or `"log"`.
-#' @param tau Soft-min sharpness parameter (default `20`; used when `link.s = "softmin"`).
+#' @param link.s Link of \eqn{s}{s}: `"softmin"` (default), `"poly"`,
+#'   `"identity"` or `"log"`.
+#' @param link.r Link of \eqn{r}{r} in `"QPD2"`: `"identity"` (default) or
+#'   `"log"`.
+#' @param tau Positive sharpness parameter of the `"softmin"` link (default
+#'   20).
 #' @param control Control list created by [lagrangereg.control()].
 #' @param ... Arguments of [lagrangereg.control()], which override those in
 #'   `control`. Other arguments are an error.
 #'
-#' @details
-#' Every model is also started from the fits of its submodels, and the best point
-#' found is returned. Up to 1e-8, its log-likelihood is therefore not below that of
-#' these submodels fitted with the same data, links and settings: Quasi-Binomial II
-#' (\eqn{r = 0}) and Beta-Binomial (\eqn{s = 0}) within QPD-II, a constant
-#' dispersion submodel within `formula.s` (when it contains the constant), and
-#' Binomial within all families. This does not imply that the global maximum is
-#' found.
+#' @return
+#' An object of class `c("qpdreg", "lagrangereg")`, a list with components
+#' \item{call}{the matched call.}
+#' \item{family, link, link.s, link.r, tau}{the model settings.}
+#' \item{model.type}{`"bounded"`.}
+#' \item{coefficients}{list of named numeric vectors `mean`
+#'   (\eqn{\beta}{beta}), `dispersion` (\eqn{\delta}{delta}) and `r`
+#'   (\eqn{\eta_r}{eta_r}, on the link scale); absent parts have length zero.}
+#' \item{par}{all estimates in one vector, with names prefixed `s:` and `r:`.}
+#' \item{vcov}{covariance matrix from the inverse observed information, or the
+#'   expected one with `vcov.type = "expected"`; `NA` where the Wald standard
+#'   error is undefined.}
+#' \item{hessian}{observed Hessian of the log-likelihood at `par`.}
+#' \item{fisher}{expected Fisher information with `vcov.type = "expected"`, and
+#'   an empty matrix otherwise.}
+#' \item{cond.hess}{2-norm condition number of the negative Hessian.}
+#' \item{fitted.prob}{fitted \eqn{p_i}{p_i}.}
+#' \item{fitted.values}{fitted means \eqn{n_i p_i}{n_i p_i}.}
+#' \item{s, r}{fitted \eqn{s_i}{s_i} and \eqn{r}{r} for each row; `s` is 0 for
+#'   rows without trials.}
+#' \item{linear.predictors}{\eqn{g(p_i)}{g(p_i)}, including the offset.}
+#' \item{logLik, AIC, BIC}{maximized log-likelihood and information criteria.}
+#' \item{df, nobs}{number of parameters and of rows with trials.}
+#' \item{iterations}{integer, iterations of the run that gave the solution.}
+#' \item{convergence, message}{code (0 to 7) and its description; see
+#'   [lagrangereg.control()].}
+#' \item{wald}{list used for the covariance matrix: `code`, logical vectors
+#'   `affected` (parameters with undefined standard error) and `dropped`
+#'   (parameters held fixed in the inversion), and `wall.curvature` (matrix, or
+#'   `NULL`).}
+#' \item{y, size, X, Z.s, offset}{successes, trials, design matrices and
+#'   offset.}
+#' \item{terms, formula, formula.s, model}{terms, formulas and model frame.}
+#' \item{control}{the control list used.}
 #'
-#' The parameters \eqn{(s, r)} and \eqn{(s + r, -r)} give the same distribution.
-#' With `link.r = "identity"` the solution with \eqn{r \ge 0} is reported when the
-#' link of \eqn{s} can represent \eqn{s + r}: `link.s = "identity"` with a
-#' constant in `formula.s`, and `link.s = "log"` with constant \eqn{s} and
-#' \eqn{s + r > 0}. The other links do not have this symmetry.
+#' @references
+#' Consul, P. C. and Famoye, F. (2006). *Lagrangian Probability Distributions*.
+#' Birkhauser, Boston. \doi{10.1007/0-8176-4477-6}
 #'
-#' Rows with zero trials have no effect on the fit and are not counted in `nobs`,
-#' as in [stats::glm()]. Predictors of \eqn{s} and \eqn{r} on a log-type link are
-#' restricted to \eqn{[-10^5, 30]}{[-1e5, 30]}.
+#' Paul, S. R. (1982). Analysis of proportions of affected foetuses in
+#' teratological experiments. *Biometrics*, 38(2), 361-370.
+#' \doi{10.2307/2530450}
 #'
-#' @return An object of class `c("qpdreg", "lagrangereg")`. The components
-#'   `convergence` and `message` describe the solution; the codes are listed in
-#'   [lagrangereg.control()]. Standard errors that are undefined at the solution
-#'   are `NA` in `vcov`.
+#' Gange, S. J., Munoz, A., Saez, M. and Alonso, J. (1996). Use of the
+#' beta-binomial distribution to model the effect of policy changes on
+#' appropriateness of hospital stays. *Applied Statistics*, 45(3), 371-382.
+#' \doi{10.2307/2986094}
+#'
+#' @seealso [lkdreg()] for unbounded counts; [lagrangereg-methods];
+#'   [lrtest()]; [dqbd2()][lagrangedist::dqbd2] and
+#'   [dqpd2()][lagrangedist::dqpd2] of the package \pkg{lagrangedist}.
+#'
+#' @examples
+#' # Simulated counts out of n trials
+#' set.seed(1)
+#' d <- data.frame(x = rnorm(200), n = sample(5:15, 200, replace = TRUE))
+#' d$y <- lagrangedist::rqpd2(200, d$n, plogis(-0.5 + 0.6 * d$x), s = 0.02,
+#'                            r = 0)
+#' bin <- qpdreg(cbind(y, n - y) ~ x, data = d, family = "Binomial")
+#' qbd <- qpdreg(cbind(y, n - y) ~ x, data = d)
+#' summary(qbd)
+#' c(Binomial = bin$convergence, QBD2 = qbd$convergence)
+#' lrtest(bin, qbd)
+#' predict(qbd, newdata = data.frame(x = c(-1, 0, 1)), type = "prob")
+#' head(residuals(qbd, type = "quantile", seed = 1))
+#'
+#' # Affected fetuses in litters of Dutch rabbits under four treatment groups
+#' # (Paul, 1982)
+#' if (requireNamespace("aod", quietly = TRUE)) {
+#'   data("rabbits", package = "aod")
+#'   f <- cbind(y, n - y) ~ group
+#'   fits <- lapply(c(Binomial = "Binomial", BetaBinomial = "BetaBinomial",
+#'                    QBD2 = "QBD2", QPD2 = "QPD2"),
+#'                  function(fam) qpdreg(f, data = rabbits, family = fam))
+#'   print(sapply(fits, function(m) c(logLik = m$logLik, AIC = m$AIC,
+#'                                    code = m$convergence)))
+#'   print(summary(fits$QBD2))
+#'   print(lrtest(fits$Binomial, fits$BetaBinomial))
+#'   print(lrtest(fits$Binomial, fits$QBD2))
+#'   new <- data.frame(group = factor(levels(rabbits$group),
+#'                                    levels(rabbits$group)))
+#'   print(predict(fits$QBD2, newdata = new, type = "prob"))
+#' }
+#'
+#' # Inappropriate days out of the days of hospital stays, Hospital del Mar,
+#' # Barcelona, 1988 and 1990 (Gange et al., 1996); loglos is log(los/10)
+#' if (requireNamespace("gamlss.data", quietly = TRUE)) {
+#'   data("aep", package = "gamlss.data")
+#'   f <- cbind(noinap, los - noinap) ~ ward + year + loglos
+#'   bb <- qpdreg(f, data = aep, family = "BetaBinomial")
+#'   qbd <- qpdreg(f, ~ year, data = aep)
+#'   qpd <- qpdreg(f, data = aep, family = "QPD2")
+#'   print(c(BetaBinomial = bb$logLik, QBD2 = qbd$logLik, QPD2 = qpd$logLik))
+#'   print(c(BetaBinomial = bb$convergence, QBD2 = qbd$convergence,
+#'           QPD2 = qpd$convergence))
+#'   # Code 7 for QPD2: the predictor of s runs to -Inf, so that s is at the
+#'   # lower limit -m_tau(p)/n of the softmin link. This is a supremum on the edge of the parameter space,
+#'   # not an interior maximum, and s:(Intercept) has no standard error
+#'   print(qpd$message)
+#'   print(summary(qpd))
+#'   r <- residuals(qbd, type = "quantile", seed = 1)
+#'   print(summary(r))
+#' }
+#'
 #' @export
 qpdreg <- function(formula,
                    formula.s = ~ 1,

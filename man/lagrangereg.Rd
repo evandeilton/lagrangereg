@@ -2,7 +2,7 @@
 % Please edit documentation in R/lagrangereg.R
 \name{lagrangereg}
 \alias{lagrangereg}
-\title{Unified Entry Point for Lagrangian and Quasi-Probability Regression Models}
+\title{Fit a Lagrangian or Quasi-Probability Regression Model}
 \usage{
 lagrangereg(
   formula,
@@ -12,19 +12,53 @@ lagrangereg(
 )
 }
 \arguments{
-\item{formula}{Model formula for the mean submodel.}
+\item{formula}{Model formula of the mean submodel, with a
+\code{cbind(successes, failures)} response for bounded counts.}
 
-\item{data}{Optional data frame.}
+\item{data}{Data frame containing the variables. It is required.}
 
-\item{family}{Distribution family name.}
+\item{family}{Family name (default \code{"QBD2"}, for bounded counts).}
 
-\item{...}{Additional arguments passed to \code{\link[=qpdreg]{qpdreg()}} or \code{\link[=lkdreg]{lkdreg()}}.}
+\item{...}{Further arguments of \code{\link[=qpdreg]{qpdreg()}} or \code{\link[=lkdreg]{lkdreg()}}.}
 }
 \value{
-An object inheriting from class \code{"lagrangereg"}.
+The value of \code{\link[=qpdreg]{qpdreg()}} (class \code{c("qpdreg", "lagrangereg")}) or of
+\code{\link[=lkdreg]{lkdreg()}} (class \code{c("lkdreg", "lagrangereg")}).
 }
 \description{
-Dispatches bounded count families (\code{"QBD2"}, \code{"QPD2"}, \code{"BetaBinomial"},
-\code{"Binomial"}) to \code{\link[=qpdreg]{qpdreg()}} and unbounded count families (\code{"LKD"}, \code{"GPD"},
-\code{"NB1"}, \code{"Poisson"}) to \code{\link[=lkdreg]{lkdreg()}}.
+Calls \code{\link[=qpdreg]{qpdreg()}} for the families of bounded counts (\code{"QBD2"}, \code{"QPD2"},
+\code{"BetaBinomial"}, \code{"Binomial"}) and \code{\link[=lkdreg]{lkdreg()}} for the families of unbounded
+counts (\code{"LKD"}, \code{"GPD"}, \code{"NB1"}, \code{"Poisson"}).
+}
+\details{
+The models, links and estimation are described in \code{\link[=lkdreg]{lkdreg()}} and
+\code{\link[=qpdreg]{qpdreg()}}. The component \code{call} of the result is the internal call of the
+fitting function, so that \code{\link[stats:update]{stats::update()}} does not apply to it. The
+arguments \code{subset} and \code{offset} cannot be passed through \code{...}; an offset can
+be given as an \code{\link[stats:offset]{stats::offset()}} term. Call \code{\link[=lkdreg]{lkdreg()}} or \code{\link[=qpdreg]{qpdreg()}}
+directly when these are needed.
+}
+\examples{
+set.seed(1)
+y <- rnbinom(100, mu = 3, size = 2)
+fit <- lagrangereg(y ~ 1, data = data.frame(y = y), family = "GPD")
+class(fit)
+c(code = fit$convergence, logLik = fit$logLik)
+
+# Rabbit fetus data (Paul, 1982)
+if (requireNamespace("aod", quietly = TRUE)) {
+  data("rabbits", package = "aod")
+  qbd <- lagrangereg(cbind(y, n - y) ~ group, data = rabbits)
+  print(qbd)
+  print(qbd$convergence)
+}
+
+}
+\references{
+Consul, P. C. and Famoye, F. (2006). \emph{Lagrangian Probability Distributions}.
+Birkhauser, Boston. \doi{10.1007/0-8176-4477-6}
+
+Paul, S. R. (1982). Analysis of proportions of affected foetuses in
+teratological experiments. \emph{Biometrics}, 38(2), 361-370.
+\doi{10.2307/2530450}
 }

@@ -3,21 +3,83 @@
 \name{lrtest}
 \alias{lrtest}
 \alias{lrtest.lagrangereg}
-\title{Likelihood Ratio Test with Automatic Theorem 5 Boundary Mixtures}
+\title{Likelihood Ratio Test Between Two \code{lagrangereg} Fits}
 \usage{
 lrtest(object, ...)
 
 \method{lrtest}{lagrangereg}(object, ...)
 }
 \arguments{
-\item{object}{Null (nested) model of class \code{"lagrangereg"}.}
+\item{object}{The null (smaller) model, of class \code{"lagrangereg"}.}
 
-\item{...}{Alternative (larger) model of class \code{"lagrangereg"}.}
+\item{...}{The alternative (larger) model, of class \code{"lagrangereg"}.}
+}
+\value{
+A list of class \code{"lrtest.lagrangereg"} with components
+\code{null.family}, \code{alt.family}, \code{logLik.null}, \code{logLik.alt}, \code{statistic},
+\code{df}, \code{p.value} and \code{null.distribution} (a description of the reference
+distribution). Its print method returns the object invisibly.
 }
 \description{
-Performs nested Likelihood Ratio Tests for \code{lagrangereg} models, applying
-standard \eqn{\chi^2} distributions for interior hypotheses (e.g., Binomial
-vs. QBD-II) and Self-Liang boundary mixtures (\eqn{\frac{1}{2}\chi^2_0 +
-\frac{1}{2}\chi^2_1} or \eqn{\frac{1}{2}\chi^2_1 + \frac{1}{2}\chi^2_2})
-where appropriate (Beta-Binomial vs. Binomial, GPD vs. LKD).
+Compares a null model with a larger alternative model by twice the
+difference of their log-likelihoods.
+}
+\details{
+With log-likelihoods \eqn{\ell_0}{l0} and \eqn{\ell_1}{l1} and numbers of
+parameters \eqn{k_0}{k0} and \eqn{k_1}{k1}, the statistic is
+\eqn{\Lambda = \max\{0, 2(\ell_1 - \ell_0)\}}{LR = max(0, 2 (l1 - l0))} on
+\eqn{d = k_1 - k_0}{d = k1 - k0} degrees of freedom. The reference
+distribution depends on the two families (Self and Liang, 1987):\tabular{lll}{
+   null, alternative \tab \eqn{d}{d} \tab p-value \cr
+   Binomial, BetaBinomial \tab 1 \tab \eqn{P(\chi^2_1 > \Lambda)/2}{P(chi2_1 > LR)/2}, and 1 if \eqn{\Lambda = 0}{LR = 0} \cr
+   GPD, LKD \tab 1 \tab the same \cr
+   Poisson, LKD \tab 2 \tab \eqn{\{P(\chi^2_1 > \Lambda) + P(\chi^2_2 > \Lambda)\}/2}{(P(chi2_1 > LR) + P(chi2_2 > LR))/2} \cr
+   any other \tab  \tab \eqn{P(\chi^2_{\max(1, d)} > \Lambda)}{P(chi2_max(1,d) > LR)} \cr
+}
+
+
+The function does not check that the models are nested, that they are fitted
+to the same data or that the first one is the smaller. It uses only the
+families, the log-likelihoods and the numbers of parameters. The rows of the
+table are selected by the family names, whatever the formulas.
+
+The last row applies the usual \eqn{\chi^2}{chi-square} distribution, whose
+conditions do not hold for every pair. A null value on the boundary of the
+parameter space occurs, for example, for Poisson against NB1, for Poisson
+against GPD with \code{regime = "full"} and in tests of zero inflation. In QPD-II
+with \code{link.s = "identity"}, the information of \eqn{(s, r)}{(s, r)} is
+singular at \eqn{r = 0}{r = 0}, which concerns Binomial and QBD-II against
+QPD-II. Interpret these p-values with care, and check the
+\code{convergence} code of both fits: the asymptotic theory assumes maxima.
+}
+\examples{
+set.seed(1)
+y <- rnbinom(200, mu = 3, size = 2)
+pois <- lkdreg(y ~ 1, family = "Poisson")
+gpd <- lkdreg(y ~ 1, family = "GPD")
+c(Poisson = pois$convergence, GPD = gpd$convergence)
+lrtest(pois, gpd)
+
+# Rabbit fetus data (Paul, 1982): binomial against beta-binomial
+if (requireNamespace("aod", quietly = TRUE)) {
+  data("rabbits", package = "aod")
+  f <- cbind(y, n - y) ~ group
+  m0 <- qpdreg(f, data = rabbits, family = "Binomial")
+  m1 <- qpdreg(f, data = rabbits, family = "BetaBinomial")
+  print(c(m0$convergence, m1$convergence))
+  test <- lrtest(m0, m1)
+  print(test)
+  print(test$p.value)
+}
+
+}
+\references{
+Self, S. G. and Liang, K.-Y. (1987). Asymptotic properties of maximum
+likelihood estimators and likelihood ratio tests under nonstandard
+conditions. \emph{Journal of the American Statistical Association}, 82(398),
+605-610. \doi{10.1080/01621459.1987.10478472}
+
+Paul, S. R. (1982). Analysis of proportions of affected foetuses in
+teratological experiments. \emph{Biometrics}, 38(2), 361-370.
+\doi{10.2307/2530450}
 }

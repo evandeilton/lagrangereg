@@ -12,7 +12,7 @@
 \alias{fitted.lagrangereg}
 \alias{predict.lagrangereg}
 \alias{residuals.lagrangereg}
-\title{S3 Methods and Diagnostics for \code{lagrangereg} Objects}
+\title{Methods for \code{lagrangereg} Objects}
 \usage{
 \method{print}{lagrangereg}(x, digits = max(3L, getOption("digits") - 3L), ...)
 
@@ -47,23 +47,125 @@
 \arguments{
 \item{digits}{Number of significant digits to print.}
 
-\item{...}{Additional arguments.}
+\item{...}{Further arguments; passed to \code{\link[stats:printCoefmat]{stats::printCoefmat()}} by the print
+method of the summary and otherwise not used.}
 
-\item{object, x}{An object of class \code{"lagrangereg"}.}
+\item{object, x}{An object of class \code{"lagrangereg"}; for
+\code{print.summary.lagrangereg}, the value of \code{summary()}.}
 
-\item{what}{Component selector for \code{\link[=coef]{coef()}} (\code{"all"}, \code{"mean"},
-\code{"dispersion"}, \code{"shape"}, \code{"zero"}).}
+\item{what}{Component returned by \code{coef()}: \code{"all"} (default), \code{"mean"},
+\code{"dispersion"}, \code{"shape"} or \code{"zero"}.}
 
-\item{type}{Type selector for \code{\link[=residuals]{residuals()}}, \code{\link[=predict]{predict()}}, or \code{\link[=vcov]{vcov()}}.}
+\item{type}{For \code{vcov()}, \code{"observed"} (default), \code{"expected"} or
+\code{"sandwich"}; for \code{predict()}, \code{"response"} (default), \code{"prob"}, \code{"mean"},
+\code{"dispersion"}, \code{"zero"}, \code{"link"} or \code{"nominal"}; for \code{residuals()},
+\code{"quantile"} (default), \code{"pearson"} or \code{"response"}.}
 
 \item{newdata}{Optional data frame for predictions.}
 
-\item{seed}{Optional RNG seed for randomized quantile residuals.}
+\item{seed}{Optional seed, passed to \code{\link[=set.seed]{set.seed()}}, for randomized quantile
+residuals. A seed changes the state of the random number generator of the
+session.}
+}
+\value{
+\code{coef()}, \code{fitted()}, \code{predict()} and \code{residuals()} return numeric
+vectors, \code{vcov()} a matrix, \code{logLik()} a \code{"logLik"} object, \code{nobs()} an
+integer, \code{summary()} a list of class \code{"summary.lagrangereg"}, and the print
+methods their argument, invisibly.
 }
 \description{
-Standard R S3 methods and Gate G1 diagnostic/inference generics for objects
-of class \code{"lagrangereg"} (including subclasses \code{"qpdreg"} and \code{"lkdreg"}).
+Printing, summaries, extraction, prediction and residuals for objects of
+class \code{"lagrangereg"}, which includes the subclasses \code{"lkdreg"} (from
+\code{\link[=lkdreg]{lkdreg()}}) and \code{"qpdreg"} (from \code{\link[=qpdreg]{qpdreg()}}).
 }
+\section{Extractors}{
+
+\code{coef()} returns a named numeric vector; for \code{"qpdreg"} objects
+\code{what = "shape"} and \code{what = "zero"} give \code{NULL}, and \eqn{r}{r} is in
+\code{object$coefficients$r}. \code{logLik()} returns a \code{"logLik"} object with
+attributes \code{df} and \code{nobs}, so that \code{\link[stats:AIC]{stats::AIC()}} and \code{\link[stats:BIC]{stats::BIC()}}
+apply. \code{nobs()} returns the number of observations, \code{fitted()} the component
+\code{fitted.values} (see \code{\link[=lkdreg]{lkdreg()}} and \code{\link[=qpdreg]{qpdreg()}}), and \code{\link[stats:confint]{stats::confint()}} gives
+Wald intervals from \code{coef()} and \code{vcov()}.
+
+\code{vcov()} returns the covariance matrix stored in the fit, which is based on
+the observed information unless a \code{\link[=qpdreg]{qpdreg()}} model is fitted with
+\code{vcov.type = "expected"}; this holds for \code{type = "observed"} as well. With
+\code{type = "expected"} the inverse expected information is returned when the fit
+stores it, and the stored matrix otherwise. No sandwich estimator is
+computed: \code{type = "sandwich"} returns the stored matrix.
+}
+
+\section{Summary and printing}{
+
+\code{summary()} returns a list of class \code{"summary.lagrangereg"} with \code{call},
+\code{family}, \code{zero.inflated}, \code{coefficients} (a matrix of estimates, standard
+errors, z values and two-sided normal p-values), \code{logLik}, \code{df}, \code{nobs},
+\code{AIC}, \code{BIC}, \code{iterations}, \code{convergence}, \code{message} and \code{cond.hess}. The
+print methods return their argument invisibly.
+}
+
+\section{Predictions}{
+
+Without \code{newdata}, \code{predict()} returns a component of the fit, one value per
+observation.\tabular{lll}{
+   \code{type} \tab \code{"lkdreg"} \tab \code{"qpdreg"} \cr
+   \code{"response"} \tab \eqn{(1-\pi)\mu}{(1 - pi) mu} \tab \eqn{n p}{n p} \cr
+   \code{"prob"} \tab \eqn{(1-\pi)\mu}{(1 - pi) mu} \tab \eqn{p}{p} \cr
+   \code{"mean"} \tab \eqn{\mu}{mu} \tab \eqn{n p}{n p} \cr
+   \code{"nominal"} \tab \eqn{\mu}{mu} \tab \eqn{n p}{n p} \cr
+   \code{"dispersion"} \tab \eqn{\phi}{phi} \tab \eqn{s}{s} \cr
+   \code{"zero"} \tab \eqn{\pi}{pi} \tab \eqn{n p}{n p} \cr
+   \code{"link"} \tab \eqn{\log\mu}{log mu} \tab \eqn{g(p)}{g(p)} \cr
+}
+
+
+With \code{newdata}, the values differ as follows.
+\itemize{
+\item For \code{"qpdreg"} objects every \code{type} except \code{"link"} returns the
+probability \eqn{p}{p}, \strong{not} a count: multiply by the number of
+trials to obtain the mean.
+\item For \code{"lkdreg"} objects, \code{"link"} returns \eqn{\log\mu}{log mu};
+\code{"mean"} and \code{"nominal"} return \eqn{\mu}{mu}; \code{"zero"} returns
+\eqn{\pi}{pi} and \code{"response"}, \code{"prob"} and \code{"dispersion"} return
+\eqn{(1-\pi)\mu}{(1 - pi) mu} for zero-inflated fits. For other fits
+every \code{type} except \code{"link"} returns \eqn{\mu}{mu}. The dispersion is
+not predicted for new data.
+\item Offsets are not applied, but the variables of \code{\link[stats:offset]{stats::offset()}}
+terms must be in \code{newdata}.
+\item Factors in \code{newdata} need the same levels, in the same order, as in
+the fitted data.
+}
+For observations of a truncated model, \eqn{\mu}{mu} is not the mean of the
+response (see \code{\link[=lkdreg]{lkdreg()}}).
+}
+
+\section{Residuals}{
+
+\describe{
+\item{\code{"response"}}{\eqn{y_i - \hat y_i}{y_i - yhat_i}, with
+\eqn{\hat y_i}{yhat_i} the fitted value.}
+\item{\code{"pearson"}}{for \code{\link[=lkdreg]{lkdreg()}},
+\eqn{(y_i - \hat y_i)/\sqrt{\phi_i\mu_i}}{(y_i - yhat_i)/sqrt(phi_i mu_i)},
+a variance that does not account for zero inflation or truncation; for
+\code{\link[=qpdreg]{qpdreg()}}, \eqn{(y_i - n_i p_i)/\sqrt{n_i p_i q_i}}{(y_i - n_i p_i)/sqrt(n_i p_i q_i)},
+the binomial variance, for every family. The variance is bounded below
+by 1e-12.}
+\item{\code{"quantile"}}{randomized quantile residuals (Dunn and Smyth, 1996),
+\eqn{\Phi^{-1}(u_i)}{qnorm(u_i)} with \eqn{u_i}{u_i} uniform on
+\eqn{(F_i(y_i - 1), F_i(y_i))}{(F_i(y_i - 1), F_i(y_i))} and limited to
+\eqn{[10^{-12}, 1 - 10^{-12}]}{[1e-12, 1 - 1e-12]}, where
+\eqn{F_i}{F_i} is the fitted distribution function. A row of
+\code{\link[=qpdreg]{qpdreg()}} without trials gets a standard normal draw.}
+}
+For \code{\link[=lkdreg]{lkdreg()}}, \eqn{F_i}{F_i} is truncated only when
+\code{regime = "truncated"}. A fit with \code{regime = "auto"} whose likelihood is
+truncated (\eqn{\phi_i < \phi_{\min}}{phi_i < phi_min} or \code{t.cap} given)
+gets quantile residuals from the formula without truncation; fit with
+\code{regime = "truncated"}, which has the same likelihood, to obtain them from
+the fitted distribution.
+}
+
 \section{Standard errors}{
 
 \code{vcov()} and \code{summary()} return \code{NA} for every parameter whose Wald standard
@@ -80,3 +182,26 @@ model with those parameters fixed.}
 }
 }
 
+\examples{
+set.seed(1)
+d <- data.frame(x = rnorm(100))
+d$y <- rnbinom(100, mu = exp(0.5 + 0.5 * d$x), size = 2)
+fit <- lkdreg(y ~ x, data = d, family = "GPD")
+fit
+fit$convergence
+coef(fit)
+coef(fit, what = "dispersion")
+vcov(fit)
+confint(fit)
+logLik(fit)
+AIC(fit)
+head(predict(fit, type = "dispersion"))
+predict(fit, newdata = data.frame(x = 0:1))
+head(residuals(fit, type = "pearson"))
+
+}
+\references{
+Dunn, P. K. and Smyth, G. K. (1996). Randomized quantile residuals.
+\emph{Journal of Computational and Graphical Statistics}, 5(3), 236-244.
+\doi{10.1080/10618600.1996.10474708}
+}
