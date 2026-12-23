@@ -50,14 +50,37 @@ unconstrained C-infinity link), \code{"poly"}, \code{"identity"}, or \code{"log"
 
 \item{control}{Control list created by \code{\link[=lagrangereg.control]{lagrangereg.control()}}.}
 
-\item{...}{Additional arguments passed to \code{\link[=lagrangereg.control]{lagrangereg.control()}}.}
+\item{...}{Arguments of \code{\link[=lagrangereg.control]{lagrangereg.control()}}, which override those in
+\code{control}. Other arguments are an error.}
 }
 \value{
-An object of class \code{c("qpdreg", "lagrangereg")}.
+An object of class \code{c("qpdreg", "lagrangereg")}. The components
+\code{convergence} and \code{message} describe the solution; the codes are listed in
+\code{\link[=lagrangereg.control]{lagrangereg.control()}}. Standard errors that are undefined at the solution
+are \code{NA} in \code{vcov}.
 }
 \description{
 Fits regression models for bounded count / discrete proportion responses
 \eqn{Y_i \in \{0, 1, \dots, n_i\}} using the Quasi-Binomial II (\code{"QBD2"}),
 Quasi-Polya II (\code{"QPD2"}), Beta-Binomial (\code{"BetaBinomial"}), or Binomial
 (\code{"Binomial"}) families with exact orthogonal mean \eqn{E[Y_i] = n_i p_i}.
+}
+\details{
+Every model is also started from the fits of its submodels, and the best point
+found is returned. Up to 1e-8, its log-likelihood is therefore not below that of
+these submodels fitted with the same data, links and settings: Quasi-Binomial II
+(\eqn{r = 0}) and Beta-Binomial (\eqn{s = 0}) within QPD-II, a constant
+dispersion submodel within \code{formula.s} (when it contains the constant), and
+Binomial within all families. This does not imply that the global maximum is
+found.
+
+The parameters \eqn{(s, r)} and \eqn{(s + r, -r)} give the same distribution.
+With \code{link.r = "identity"} the solution with \eqn{r \ge 0} is reported when the
+link of \eqn{s} can represent \eqn{s + r}: \code{link.s = "identity"} with a
+constant in \code{formula.s}, and \code{link.s = "log"} with constant \eqn{s} and
+\eqn{s + r > 0}. The other links do not have this symmetry.
+
+Rows with zero trials have no effect on the fit and are not counted in \code{nobs},
+as in \code{\link[stats:glm]{stats::glm()}}. Predictors of \eqn{s} and \eqn{r} on a log-type link are
+restricted to \eqn{[-10^5, 30]}{[-1e5, 30]}.
 }

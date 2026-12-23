@@ -21,9 +21,38 @@
 #' @param regime Support regime: `"auto"` (default), `"full"`, or `"truncated"`.
 #' @param t.cap Optional positive integer truncation cap.
 #' @param control Control list created by [lagrangereg.control()].
-#' @param ... Additional arguments passed to [lagrangereg.control()].
+#' @param ... Arguments of [lagrangereg.control()], which override those in
+#'   `control`. Other arguments are an error.
 #'
-#' @return An object of class `c("lkdreg", "lagrangereg")`.
+#' @details
+#' Zero-inflated models start with a few EM iterations and continue with Newton
+#' steps on the observed-data log-likelihood.
+#'
+#' Every model is also started from the fits of its submodels, and the best point
+#' found is returned. Up to 1e-8, its log-likelihood is therefore not below that of
+#' these submodels fitted with the same data and settings:
+#' \itemize{
+#'   \item the same family with constant dispersion, with constant inflation, or
+#'     without inflation (when the constant is in the span of the covariates);
+#'   \item the full regime, for `regime = "auto"` or `"truncated"` without `t.cap`;
+#'   \item GPD within LKD, NB1 within LKD with constant dispersion, and Poisson
+#'     within all families.
+#' }
+#' This does not imply that the global maximum is found.
+#'
+#' The predictors are restricted to \eqn{[-300, 30]}{[-300, 30]} for
+#' \eqn{\log \mu}{log mu} and for the NB1 dispersion, \eqn{[-30, 30]}{[-30, 30]}
+#' for \eqn{\log \phi}{log phi} and `eta.beta`, and \eqn{[-10^5, 10^5]}{[-1e5, 1e5]}
+#' for the inflation part.
+#'
+#' The end of the support of the truncated model is computed with a relative
+#' tolerance of 1e-12, so at a parameter value where the support size changes the
+#' log-likelihood is the one-sided limit.
+#'
+#' @return An object of class `c("lkdreg", "lagrangereg")`. The components
+#'   `convergence` and `message` describe the solution; the codes are listed in
+#'   [lagrangereg.control()]. Standard errors that are undefined at the solution
+#'   are `NA` in `vcov`.
 #' @export
 lkdreg <- function(formula,
                    formula.phi = ~ 1,
@@ -40,6 +69,7 @@ lkdreg <- function(formula,
   cl <- match.call()
   family <- match.arg(family)
   regime <- match.arg(regime)
+  control <- merge_control(control, list(...))
 
   if (missing(data)) data <- environment(formula)
   mf_call <- match.call(expand.dots = FALSE)
@@ -64,52 +94,200 @@ lkdreg <- function(formula,
   V_zi <- if (has_zi) model.matrix(formula.zi, data = data_sub) else matrix(0.0, nrow = n, ncol = 0L)
   pv <- ncol(V_zi)
 
-  model_code <- switch(family, Poisson = 0L, GPD = 1L, NB1 = 2L, LKD = 3L)
-  regime_code <- switch(regime, auto = 0L, full = 1L, truncated = 2L)
   tc <- if (is.null(t.cap)) -1L else as.integer(t.cap)
 
-  # Gate G1 Initialization (without the prototype 1.1 underdispersion clamp bug!)
+  # Poisson regression and the Pearson dispersion supply the starting values
   pois_fit <- glm.fit(X, y, offset = off, family = poisson())
   gamma0 <- unname(coef(pois_fit))
   gamma0[is.na(gamma0)] <- 0.0
   mu0 <- pmax(exp(as.vector(X %*% gamma0 + off)), 1e-4)
   phi_p <- max(1e-3, sum((y - mu0)^2 / mu0) / max(1, n - px))
 
-  delta0_int <- if (family == "NB1") {
-    log(max(0.1, phi_p - 1.0))
-  } else if (regime == "full") {
-    log(max(1.05, phi_p))
-  } else {
-    log(phi_p)
+  # A model is given by its family, the use of the covariates of phi (z), the inflation part
+  # (v: 0 none, 1 constant, 2 with covariates) and the regime. Each model starts from the
+  # solutions of its submodels, so its log-likelihood is never below theirs.
+  const_z <- constant_coef(Z_phi)
+  const_v <- if (has_zi) constant_coef(V_zi) else NULL
+  one <- matrix(1.0, n, 1L)
+  pi0 <- max(0.02, min(0.90, mean(y == 0L) - mean(exp(-mu0))))
+  # Starts of a non-constant inflation predictor: the logistic regression of I(y = 0) and, for few
+  # covariates, a steep slope of either sign in each one
+  zi_starts <- if (has_zi) {
+    a <- unname(coef(suppressWarnings(glm.fit(V_zi, as.numeric(y == 0L), family = binomial()))))
+    out <- list(pmax(pmin(ifelse(is.na(a), 0.0, a), 10.0), -10.0))
+    sdv <- apply(V_zi, 2L, sd)
+    vary <- which(sdv > 1e-8)
+    if (!is.null(const_v) && length(vary) <= 3L) {
+      for (k in vary) for (slope in c(-3.0, 3.0) / sdv[k]) {
+        a <- (qlogis(pi0) - slope * mean(V_zi[, k])) * const_v
+        a[k] <- a[k] + slope
+        out <- c(out, list(a))
+      }
+      # Counts are all zero beyond the most extreme positive count: a step in the inflation
+      # probability placed there is a separation that always raises the likelihood
+      for (k in vary) for (sgn in c(-1.0, 1.0)) {
+        v <- sgn * V_zi[, k]
+        cut <- max(v[y > 0L], -Inf)
+        if (!is.finite(cut) || !any(v > cut)) next
+        slope <- 40.0 / max(min(v[v > cut]) - cut, 1e-3 * sdv[k])
+        a <- -slope * (cut + min(v[v > cut])) / 2 * const_v
+        a[k] <- a[k] + sgn * slope
+        a <- a * min(1.0, 5e4 / max(abs(V_zi %*% a)))
+        out <- c(out, list(structure(a, separation = TRUE)))
+      }
+    }
+    out
   }
 
-  if (!has_zi) {
-    if (family == "Poisson") {
-      par_init <- gamma0
-      fit <- lkd_fit_cpp(par_init, y, X, Z_phi, off, model_code, regime_code, tc,
-                         control$maxit, control$reltol, control$gradtol, control$trace)
-    } else if (family %in% c("GPD", "NB1")) {
-      par_init <- c(gamma0, delta0_int, rep(0.0, pphi - 1L))
-      fit <- lkd_fit_cpp(par_init, y, X, Z_phi, off, model_code, regime_code, tc,
-                         control$maxit, control$reltol, control$gradtol, control$trace)
-    } else {
-      # Multi-start away from beta = 0 fold (Gate G1 Sec. 3.2: GPD first, then eta_beta in {-2.0, -0.5})
-      gpd_init <- c(gamma0, delta0_int, rep(0.0, pphi - 1L))
-      gpd_fit <- lkd_fit_cpp(gpd_init, y, X, Z_phi, off, 1L, regime_code, tc,
-                             control$maxit, control$reltol, control$gradtol, FALSE)
-      base_par <- if (isTRUE(gpd_fit$valid)) as.vector(gpd_fit$par) else gpd_init
-      best_fit <- NULL
-      for (eb0 in c(-2.5, -0.8, 0.2)) {
-        cand_init <- c(base_par, eb0)
-        cand <- lkd_fit_cpp(cand_init, y, X, Z_phi, off, 3L, regime_code, tc,
-                            control$maxit, control$reltol, control$gradtol, control$trace)
-        if (isTRUE(cand$valid) && (is.null(best_fit) || cand$ll > best_fit$ll)) {
-          best_fit <- cand
+  engine <- function(m) {
+    Z <- if (m$z) Z_phi else one
+    V <- if (m$v == 2L) V_zi else one
+    nc <- px + if (m$fam == "Poisson") 0L else ncol(Z) + (m$fam == "LKD")
+    code <- switch(m$fam, Poisson = 0L, GPD = 1L, NB1 = 2L, LKD = 3L)
+    reg <- switch(m$regime, auto = 0L, full = 1L, truncated = 2L)
+    # EM iterations help only when the inflation part was not fitted jointly with the counts
+    function(par, maxit = control$maxit, warm = FALSE) {
+      em <- if (!warm && maxit > 0L && isTRUE(attr(par, "em"))) 2L else 0L
+      if (m$v == 0L) {
+        lkd_fit_cpp(par, y, X, Z, off, code, reg, tc,
+                    maxit, control$reltol, control$gradtol, control$trace)
+      } else {
+        zilkd_fit_cpp(par[seq_len(nc)], par[-seq_len(nc)], y, X, Z, V, off, code, reg, tc,
+                      maxit, control$reltol, control$gradtol, em, control$trace)
+      }
+    }
+  }
+  # Split a parameter vector into its mean, dispersion, shape and inflation blocks
+  blocks <- function(par, m) {
+    k <- if (m$fam == "Poisson") 0L else if (m$z) pphi else 1L
+    b <- if (m$fam == "LKD") px + k + 1L else integer(0)
+    at <- px + k + length(b)
+    list(g = par[seq_len(px)], d = par[px + seq_len(k)], b = par[b],
+         a = if (m$v > 0L) par[(at + 1L):length(par)])
+  }
+  # Move the dispersion coefficients of a start inside the full domain phi (1 - beta) > 1
+  interior <- function(w, m, gap = 0.05) {
+    if (m$regime != "full" || !m$fam %in% c("GPD", "LKD")) return(w)
+    Z <- if (m$z) Z_phi else one
+    wall <- if (m$fam == "LKD") log1p(exp(w$b)) else 0.0
+    low <- min(Z %*% w$d) - wall
+    if (low < gap) {
+      up <- if (m$z) const_z else 1.0
+      w$d <- if (is.null(up)) {
+        d <- qr.coef(qr(Z), rep(wall + 2 * gap, n))
+        ifelse(is.na(d), 0.0, d)
+      } else {
+        w$d + (gap - low) * up
+      }
+    }
+    w
+  }
+
+  solved <- list()
+  solve_model <- function(m) {
+    key <- paste(unlist(m), collapse = "/")
+    if (is.null(solved[[key]])) solved[[key]] <<- compute_model(m)
+    solved[[key]]
+  }
+  sub_model <- function(m, ...) {
+    m2 <- m
+    ch <- list(...)
+    m2[names(ch)] <- ch
+    if (m2$fam %in% c("Poisson", "NB1")) m2$regime <- if (is.null(t.cap)) "auto" else regime
+    if (m2$fam == "Poisson") m2$z <- FALSE
+    fit <- solve_model(m2)
+    structure(blocks(as.vector(fit$par), m2), ll = fit$ll)
+  }
+  compute_model <- function(m) {
+    starts <- nested <- list()
+    add <- function(w, em = FALSE, keep = FALSE) {
+      s <- structure(unlist(interior(w, m), use.names = FALSE), em = em, keep = keep, base = attr(w, "ll"))
+      starts <<- c(starts, list(s))
+    }
+    nest <- function(w) nested <<- c(nested, list(unlist(w, use.names = FALSE)))
+    up <- if (m$z) const_z else 1.0
+
+    if (m$z && !is.null(const_z)) {
+      w <- sub_model(m, z = FALSE)
+      w$d <- w$d * const_z
+      add(w)
+      nest(w)
+    }
+    if (m$v == 2L && !is.null(const_v)) {
+      w <- sub_model(m, v = 1L)
+      w$a <- w$a * const_v
+      add(w)
+      nest(w)
+    }
+    if (m$v > 0L) {
+      w <- sub_model(m, v = 0L)
+      if (m$v == 1L) {
+        nest(c(w[c("g", "d", "b")], list(a = -30.0)))
+        for (a in unique(c(qlogis(pi0), if (pi0 > 0.1) -3.0))) add(c(w[c("g", "d", "b")], list(a = a)), em = TRUE)
+      } else {
+        for (a in zi_starts) {
+          add(c(w[c("g", "d", "b")], list(a = a)), em = TRUE, keep = isTRUE(attr(a, "separation")))
         }
       }
-      fit <- best_fit
     }
+    if (m$regime != "full" && is.null(t.cap) && m$fam %in% c("GPD", "LKD")) {
+      w <- sub_model(m, regime = "full")
+      add(w)
+      nest(w)
+    }
+    if (m$fam == "GPD") {
+      w <- sub_model(m, fam = "Poisson")
+      w$d <- rep(0.0, if (m$z) pphi else 1L)
+      nest(w)
+      if (!is.null(up)) w$d <- log(phi_p) * up
+      add(w)
+    } else if (m$fam == "NB1" && !is.null(up)) {
+      w <- sub_model(m, fam = "Poisson")
+      w$d <- -30.0 * up
+      nest(w)
+      for (e in c(log(max(0.1, phi_p - 1.0)), -3.0)) {
+        w$d <- e * up
+        add(w)
+      }
+    } else if (m$fam == "LKD") {
+      w <- sub_model(m, fam = "GPD")
+      w$b <- -30.0
+      nest(w)
+      # With inflation the count model already supplies its best shape as a start; small samples
+      # have more local maxima
+      for (eb in if (m$v == 0L || n <= 200L) c(-2.5, -0.8, 0.2, 1.2) else c(-2.5, 0.2)) {
+        w$b <- eb
+        add(w)
+      }
+      if (!m$z) {
+        # NB1 is the LKD with b = 0, that is beta = 1 - 1 / phi
+        w <- sub_model(m, fam = "NB1")
+        w$b <- max(-30.0, w$d)
+        w$d <- log1p(exp(w$b))
+        nest(w)
+        if (m$regime == "full" && w$b > -30.0) {
+          attr(nested[[length(nested)]], "wall") <- px + 1:2
+        }
+        wall <- w$d
+        for (h in c(-0.1, 0.1)) {
+          w$d <- wall + h
+          add(w)
+        }
+      }
+    }
+    if (m$fam == "Poisson" && m$v == 0L) {
+      starts <- list(gamma0)
+      nested <- list(rep(0.0, px))
+    }
+    best_fit(starts, nested, engine(m), screen = if (m$regime == "full") 0L else 6L,
+             quick = sum(y) > 1000)
+  }
 
+  fit <- solve_model(list(fam = family, z = family != "Poisson" && pphi > 1L,
+                          v = if (!has_zi) 0L else if (pv == 1L && all(V_zi == 1.0)) 1L else 2L,
+                          regime = regime))
+
+  if (!has_zi) {
     par_hat <- as.vector(fit$par)
     gamma_hat <- par_hat[seq_len(px)]
     names(gamma_hat) <- colnames(X)
@@ -122,27 +300,6 @@ lkdreg <- function(formula,
     alpha_hat <- numeric(0)
     pi_vec <- rep(0.0, n)
   } else {
-    # ZILKD via Native C++ Monotonic EM (Theorem 5)
-    p0_emp <- mean(y == 0L)
-    p0_poi <- mean(exp(-mu0))
-    pi0 <- max(0.02, min(0.90, p0_emp - p0_poi))
-    alpha0 <- c(log(pi0 / (1 - pi0)), rep(0.0, pv - 1L))
-
-    cpar0 <- if (family == "Poisson") {
-      gamma0
-    } else if (family %in% c("GPD", "NB1")) {
-      c(gamma0, delta0_int, rep(0.0, pphi - 1L))
-    } else {
-      c(gamma0, delta0_int, rep(0.0, pphi - 1L), -1.2)
-    }
-
-    fit <- zilkd_em_fit_cpp(
-      count_par_init = cpar0, alpha_init = alpha0,
-      y = y, X = X, Z_phi = Z_phi, V_zi = V_zi, offset = off,
-      model_code = model_code, regime_code = regime_code, t_cap = tc,
-      maxit = control$maxit, reltol = control$reltol, trace = control$trace
-    )
-
     par_hat <- as.vector(fit$par)
     cpar_hat <- as.vector(fit$count.par)
     gamma_hat <- cpar_hat[seq_len(px)]
@@ -184,8 +341,9 @@ lkdreg <- function(formula,
   names(par_hat) <- par_names
   hess <- fit$hess
   rownames(hess) <- colnames(hess) <- par_names
-  vcov_mat <- tryCatch(solve(-hess), error = function(e) matrix(NA_real_, length(par_hat), length(par_hat)))
-  rownames(vcov_mat) <- colnames(vcov_mat) <- par_names
+  wald <- wald_info(fit)
+  vcov_mat <- wald_vcov(-hess, wald)
+  warn_not_converged(fit)
 
   ll <- as.double(fit$ll)
   k <- length(par_hat)
@@ -215,6 +373,8 @@ lkdreg <- function(formula,
     BIC = -2 * ll + log(n) * k,
     iterations = fit$iterations,
     convergence = fit$convergence,
+    message = convergence_message(fit$convergence, fit$at.bound),
+    wald = wald,
     y = y,
     X = X,
     Z.phi = Z_phi,

@@ -5,8 +5,8 @@ lkd_fit_cpp <- function(par_init, y, X, Z_phi, offset, model_code, regime_code, 
     .Call(`_lagrangereg_lkd_fit_cpp`, par_init, y, X, Z_phi, offset, model_code, regime_code, t_cap, maxit, reltol, gradtol, trace)
 }
 
-zilkd_em_fit_cpp <- function(count_par_init, alpha_init, y, X, Z_phi, V_zi, offset, model_code, regime_code, t_cap, maxit, reltol, trace) {
-    .Call(`_lagrangereg_zilkd_em_fit_cpp`, count_par_init, alpha_init, y, X, Z_phi, V_zi, offset, model_code, regime_code, t_cap, maxit, reltol, trace)
+zilkd_fit_cpp <- function(count_par_init, alpha_init, y, X, Z_phi, V_zi, offset, model_code, regime_code, t_cap, maxit, reltol, gradtol, em_iter, trace) {
+    .Call(`_lagrangereg_zilkd_fit_cpp`, count_par_init, alpha_init, y, X, Z_phi, V_zi, offset, model_code, regime_code, t_cap, maxit, reltol, gradtol, em_iter, trace)
 }
 
 lkd_local_influence_cpp <- function(par, y, X, Z_phi, offset, hess, model_code, regime_code, t_cap) {

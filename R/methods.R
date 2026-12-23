@@ -12,6 +12,20 @@
 #' @param seed Optional RNG seed for randomized quantile residuals.
 #' @param ... Additional arguments.
 #'
+#' @section Standard errors:
+#' `vcov()` and `summary()` return `NA` for every parameter whose Wald standard
+#' error is undefined at the reported solution (see the convergence codes in
+#' [lagrangereg.control()]):
+#' \describe{
+#'   \item{Code 4 (wall)}{the dispersion and shape parameters of [lkdreg()], and
+#'     all parameters of [qpdreg()]. The other parameters get their covariance
+#'     along the wall.}
+#'   \item{Codes 6 and 7 (flat direction, limit)}{the parameters that move along
+#'     the flat direction or run to a limit. The others get the covariance of the
+#'     model with those parameters fixed.}
+#'   \item{Codes 1, 3 and 5}{all parameters.}
+#' }
+#'
 #' @name lagrangereg-methods
 NULL
 
@@ -40,6 +54,9 @@ print.lagrangereg <- function(x, digits = max(3L, getOption("digits") - 3L), ...
   }
   cat(sprintf("\nLog-likelihood: %.4f on %d df | AIC: %.2f | BIC: %.2f\n",
               x$logLik, x$df, x$AIC, x$BIC))
+  if (x$convergence != 0L) {
+    cat(sprintf("Convergence code %d: %s\n", x$convergence, x$message))
+  }
   invisible(x)
 }
 
@@ -62,6 +79,7 @@ summary.lagrangereg <- function(object, ...) {
     BIC = object$BIC,
     iterations = object$iterations,
     convergence = object$convergence,
+    message = object$message,
     cond.hess = object$cond.hess
   ), class = "summary.lagrangereg")
 }
@@ -77,6 +95,11 @@ print.summary.lagrangereg <- function(x, digits = max(3L, getOption("digits") - 
               x$logLik, x$df, x$nobs, x$AIC, x$BIC))
   cat(sprintf("Convergence: %d (%d iterations) | Hessian cond: %.2e\n",
               x$convergence, x$iterations, x$cond.hess))
+  cat("Message:", x$message, "\n")
+  if (anyNA(x$coefficients[, "Std. Error"])) {
+    cat("Note: Wald standard errors are undefined (NA) for parameters on a wall, at a kink,\n",
+        "at a limit or in a flat direction; see ?lagrangereg.control.\n", sep = "")
+  }
   if (is.finite(x$cond.hess) && x$cond.hess > 1e8) {
     cat("Note: Hessian condition number exceeds 1e8 (boundary / ridge ill-conditioning).\n")
   }
@@ -101,7 +124,7 @@ coef.lagrangereg <- function(object, what = c("all", "mean", "dispersion", "shap
 vcov.lagrangereg <- function(object, type = c("observed", "expected", "sandwich"), ...) {
   type <- match.arg(type)
   if (type == "expected" && !is.null(object$fisher) && nrow(object$fisher) == length(object$par)) {
-    return(solve(object$fisher))
+    return(wald_vcov(object$fisher, object$wald))
   }
   object$vcov
 }
@@ -158,7 +181,7 @@ predict.lagrangereg <- function(object, newdata = NULL,
   if (object$model.type == "bounded") {
     p_new <- switch(object$link,
       logit = plogis(eta1), probit = pnorm(eta1),
-      cloglog = 1 - exp(-exp(pmin(eta1, 3.5))), cauchit = 0.5 + atan(eta1) / pi
+      cloglog = -expm1(-exp(eta1)), cauchit = 0.5 + atan(eta1) / pi
     )
     if (type == "link") return(eta1)
     return(p_new)
@@ -186,7 +209,9 @@ residuals.lagrangereg <- function(object, type = c("quantile", "pearson", "respo
   }
   if (type == "pearson") {
     if (object$model.type == "bounded") {
-      v <- object$size * object$fitted.prob * (1 - object$fitted.prob)
+      # A row without trials has v = 0 and residual 0
+      prob <- mean_prob(object$linear.predictors, object$link)
+      v <- object$size * prob$p * prob$q
       return((object$y - object$fitted.values) / sqrt(pmax(v, 1e-12)))
     } else {
       v <- object$phi * object$mu
@@ -198,8 +223,24 @@ residuals.lagrangereg <- function(object, type = c("quantile", "pearson", "respo
   if (!is.null(seed)) set.seed(seed)
   y <- object$y
   if (object$model.type == "bounded") {
-    a <- ifelse(y == 0L, 0.0, lagrangedist::pqpd2(y - 1L, object$size, object$fitted.prob, object$s, object$r))
-    b <- lagrangedist::pqpd2(y, object$size, object$fitted.prob, object$s, object$r)
+    k <- small_tail(object)
+    # P(Y <= y) is the upper tail of the complement n - Y where the counts are mirrored
+    cdf <- function(q) {
+      out <- rep(NA_real_, length(y))
+      for (m in c(FALSE, TRUE)) {
+        i <- which(k$mirrored == m & object$size > 0L)
+        if (!length(i)) next
+        at <- if (m) object$size[i] - q[i] - 1L else q[i]
+        out[i] <- lagrangedist::pqpd2(at, object$size[i], k$prob[i], object$s[i], object$r[i],
+                                      lower.tail = !m)
+      }
+      out
+    }
+    a <- ifelse(y == 0L, 0.0, cdf(y - 1L))
+    b <- cdf(y)
+    # A row without trials carries no information: its residual is a standard normal draw
+    a[object$size == 0L] <- 0.0
+    b[object$size == 0L] <- 1.0
   } else if (isTRUE(object$zero.inflated)) {
     is_tr <- (object$regime == "truncated")
     a <- ifelse(y == 0L, 0.0, lagrangedist::pzilkd(y - 1L, object$mu, object$phi, object$beta, object$pi,
@@ -287,6 +328,10 @@ local.influence <- function(object, type = c("case.weight"), ...) UseMethod("loc
 #' @export
 local.influence.lagrangereg <- function(object, type = c("case.weight"), ...) {
   type <- match.arg(type)
+  if (object$convergence != 0L) {
+    warning("Local influence assumes an interior maximum; the fit has convergence code ",
+            object$convergence, ".", call. = FALSE)
+  }
   if (object$model.type == "bounded") {
     model_code <- switch(object$family, Binomial = 0L, QBD2 = 1L, BetaBinomial = 2L, QPD2 = 3L)
     link_code <- switch(object$link, logit = 0L, probit = 1L, cloglog = 2L, cauchit = 3L)
@@ -323,7 +368,9 @@ scoring.rules <- function(object, newdata = NULL, y.new = NULL, ...) UseMethod("
 #' @export
 scoring.rules.lagrangereg <- function(object, newdata = NULL, y.new = NULL, ...) {
   if (object$model.type == "bounded") {
-    return(qpd2_scoring_rules_cpp(object$y, object$size, object$fitted.prob, object$s, object$r))
+    k <- small_tail(object)
+    use <- object$size > 0L
+    return(qpd2_scoring_rules_cpp(k$y[use], object$size[use], k$prob[use], object$s[use], object$r[use]))
   } else {
     is_tr <- (object$regime == "truncated")
     tc <- if (is.null(object$t.cap)) -1L else as.integer(object$t.cap)

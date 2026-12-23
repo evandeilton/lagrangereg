@@ -33,9 +33,9 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
-// zilkd_em_fit_cpp
-List zilkd_em_fit_cpp(const arma::vec& count_par_init, const arma::vec& alpha_init, const arma::ivec& y, const arma::mat& X, const arma::mat& Z_phi, const arma::mat& V_zi, const arma::vec& offset, int model_code, int regime_code, int t_cap, int maxit, double reltol, bool trace);
-RcppExport SEXP _lagrangereg_zilkd_em_fit_cpp(SEXP count_par_initSEXP, SEXP alpha_initSEXP, SEXP ySEXP, SEXP XSEXP, SEXP Z_phiSEXP, SEXP V_ziSEXP, SEXP offsetSEXP, SEXP model_codeSEXP, SEXP regime_codeSEXP, SEXP t_capSEXP, SEXP maxitSEXP, SEXP reltolSEXP, SEXP traceSEXP) {
+// zilkd_fit_cpp
+List zilkd_fit_cpp(const arma::vec& count_par_init, const arma::vec& alpha_init, const arma::ivec& y, const arma::mat& X, const arma::mat& Z_phi, const arma::mat& V_zi, const arma::vec& offset, int model_code, int regime_code, int t_cap, int maxit, double reltol, double gradtol, int em_iter, bool trace);
+RcppExport SEXP _lagrangereg_zilkd_fit_cpp(SEXP count_par_initSEXP, SEXP alpha_initSEXP, SEXP ySEXP, SEXP XSEXP, SEXP Z_phiSEXP, SEXP V_ziSEXP, SEXP offsetSEXP, SEXP model_codeSEXP, SEXP regime_codeSEXP, SEXP t_capSEXP, SEXP maxitSEXP, SEXP reltolSEXP, SEXP gradtolSEXP, SEXP em_iterSEXP, SEXP traceSEXP) {
 BEGIN_RCPP
     Rcpp::RObject rcpp_result_gen;
     Rcpp::RNGScope rcpp_rngScope_gen;
@@ -51,8 +51,10 @@ BEGIN_RCPP
     Rcpp::traits::input_parameter< int >::type t_cap(t_capSEXP);
     Rcpp::traits::input_parameter< int >::type maxit(maxitSEXP);
     Rcpp::traits::input_parameter< double >::type reltol(reltolSEXP);
+    Rcpp::traits::input_parameter< double >::type gradtol(gradtolSEXP);
+    Rcpp::traits::input_parameter< int >::type em_iter(em_iterSEXP);
     Rcpp::traits::input_parameter< bool >::type trace(traceSEXP);
-    rcpp_result_gen = Rcpp::wrap(zilkd_em_fit_cpp(count_par_init, alpha_init, y, X, Z_phi, V_zi, offset, model_code, regime_code, t_cap, maxit, reltol, trace));
+    rcpp_result_gen = Rcpp::wrap(zilkd_fit_cpp(count_par_init, alpha_init, y, X, Z_phi, V_zi, offset, model_code, regime_code, t_cap, maxit, reltol, gradtol, em_iter, trace));
     return rcpp_result_gen;
 END_RCPP
 }
@@ -158,7 +160,7 @@ END_RCPP
 
 static const R_CallMethodDef CallEntries[] = {
     {"_lagrangereg_lkd_fit_cpp", (DL_FUNC) &_lagrangereg_lkd_fit_cpp, 12},
-    {"_lagrangereg_zilkd_em_fit_cpp", (DL_FUNC) &_lagrangereg_zilkd_em_fit_cpp, 13},
+    {"_lagrangereg_zilkd_fit_cpp", (DL_FUNC) &_lagrangereg_zilkd_fit_cpp, 15},
     {"_lagrangereg_lkd_local_influence_cpp", (DL_FUNC) &_lagrangereg_lkd_local_influence_cpp, 9},
     {"_lagrangereg_lkd_scoring_rules_cpp", (DL_FUNC) &_lagrangereg_lkd_scoring_rules_cpp, 7},
     {"_lagrangereg_qpd2_fit_cpp", (DL_FUNC) &_lagrangereg_qpd2_fit_cpp, 16},

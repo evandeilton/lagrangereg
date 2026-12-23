@@ -12,7 +12,7 @@ Description: Fits regression models for bounded and unbounded discrete count dat
     Quasi-Polya II ('QPD2'), orthogonally parameterized Lagrangian Katz ('LKD'),
     truncated normalized LKD, and Zero-Inflated LKD ('ZILKD') models with fixed
     or covariate-dependent dispersion ('GAMLSS'). All likelihood, analytical
-    score, analytical Hessian, damped Newton/Levenberg-Marquardt/EM optimization,
+    score, analytical Hessian, trust-region Newton/EM optimization,
     local influence, and proper scoring rule computations are implemented in
     'C++' via 'RcppArmadillo' and linked directly to 'lagrangedist'.
 License: MIT + file LICENSE
@@ -33,6 +33,8 @@ LinkingTo:
     RcppArmadillo,
     lagrangedist
 Suggests:
+    AER,
+    gamlss.data,
     numDeriv,
     testthat (>= 3.1.5)
 Config/testthat/edition: 3

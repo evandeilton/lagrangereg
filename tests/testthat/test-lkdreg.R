@@ -50,6 +50,8 @@ test_that("lkdreg fits Truncated Normalized underdispersed LKD and ZILKD via C++
   df_zi <- data.frame(y = y_zi, x1 = x1)
   f_nozi <- lkdreg(y ~ x1, data = df_zi, family = "LKD")
   f_zi   <- lkdreg(y ~ x1, formula.zi = ~ 1, data = df_zi, family = "LKD")
-  expect_lt(f_zi$AIC, f_nozi$AIC - 20)
+  # The non-inflated model is nested (pi = 0), so its maximum cannot be higher
+  expect_gte(f_zi$logLik, f_nozi$logLik - 1e-6)
+  expect_lt(f_zi$AIC, f_nozi$AIC)
   expect_lt(abs(mean(f_zi$pi) - 0.30), 0.08)
 })

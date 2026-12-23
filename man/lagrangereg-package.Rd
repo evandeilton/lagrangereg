@@ -5,7 +5,7 @@
 \alias{lagrangereg-package}
 \title{lagrangereg: Regression Models Based on Lagrangian and Quasi-Probability Distributions}
 \description{
-Fits regression models for bounded and unbounded discrete count data based on Lagrangian and quasi-probability distributions (Consul and Famoye, 2006, ISBN:978-0-8176-4365-2), including Quasi-Binomial II ('QBD2'), Quasi-Polya II ('QPD2'), orthogonally parameterized Lagrangian Katz ('LKD'), truncated normalized LKD, and Zero-Inflated LKD ('ZILKD') models with fixed or covariate-dependent dispersion ('GAMLSS'). All likelihood, analytical score, analytical Hessian, damped Newton/Levenberg-Marquardt/EM optimization, local influence, and proper scoring rule computations are implemented in 'C++' via 'RcppArmadillo' and linked directly to 'lagrangedist'.
+Fits regression models for bounded and unbounded discrete count data based on Lagrangian and quasi-probability distributions (Consul and Famoye, 2006, ISBN:978-0-8176-4365-2), including Quasi-Binomial II ('QBD2'), Quasi-Polya II ('QPD2'), orthogonally parameterized Lagrangian Katz ('LKD'), truncated normalized LKD, and Zero-Inflated LKD ('ZILKD') models with fixed or covariate-dependent dispersion ('GAMLSS'). All likelihood, analytical score, analytical Hessian, trust-region Newton/EM optimization, local influence, and proper scoring rule computations are implemented in 'C++' via 'RcppArmadillo' and linked directly to 'lagrangedist'.
 }
 \seealso{
 Useful links:

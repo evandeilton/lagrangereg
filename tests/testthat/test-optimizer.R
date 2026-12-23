@@ -1,0 +1,264 @@
+# Independent maximum: best of several nlminb() runs on an R-level negative log-likelihood
+best_nlminb <- function(starts, nll, ...) {
+  runs <- lapply(starts, function(s) {
+    nlminb(s, nll, control = list(iter.max = 500, eval.max = 1000, rel.tol = 1e-13), ...)
+  })
+  -min(vapply(runs, `[[`, 0, "objective"))
+}
+finite_or <- function(v, big = 1e10) if (is.finite(v)) v else big
+
+# Log-likelihood recomputed from the coefficients reported by the fit
+loglik_at <- function(f, y, size = NULL) {
+  if (inherits(f, "qpdreg")) {
+    p <- plogis(drop(f$X %*% coef(f, "mean")))
+    return(sum(lagrangedist::dqpd2(y, size, p, f$s, f$r, log = TRUE)))
+  }
+  mu <- exp(drop(f$X %*% coef(f, "mean")))
+  beta <- rep_len(f$beta, length(y))
+  phi <- rep_len(f$phi, length(y))
+  if (is.null(f$formula.zi)) {
+    trunc <- phi * (1 - beta) < 1
+    return(sum(mapply(function(...) lagrangedist::dlkd(..., log = TRUE),
+                      y, mu, phi, beta, truncate = trunc)))
+  }
+  sum(lagrangedist::dzilkd(y, mu, phi, beta, rep_len(f$pi, length(y)), log = TRUE))
+}
+
+sim_dgp2 <- function(seed) {
+  set.seed(seed)
+  m <- 250L
+  x1 <- runif(m, -1, 1)
+  x2 <- rbinom(m, 1, 0.5)
+  y <- lagrangedist::rqbd2(m, 15, plogis(0.6 * x1 - 0.5 * x2), -0.012)
+  data.frame(y, f = 15L - y, x1, x2)
+}
+
+sim_zilkd <- function(seed, n) {
+  set.seed(seed)
+  x <- rnorm(n)
+  y <- lagrangedist::rzilkd(n, mu = exp(1.3 + 0.4 * x), phi = 2.5, beta = 0.3, pi = 0.3)
+  data.frame(y, x)
+}
+
+test_that("QPD-II is never below its nested submodels and matches a direct maximization", {
+  for (seed in 1:3) {
+    d <- sim_dgp2(seed)
+    q <- qpdreg(cbind(y, f) ~ x1 + x2, data = d, link.s = "identity")
+    u <- qpdreg(cbind(y, f) ~ x1 + x2, data = d, family = "QPD2",
+                link.s = "identity", link.r = "identity")
+    b <- qpdreg(cbind(y, f) ~ x1 + x2, data = d, family = "BetaBinomial")
+    expect_gte(u$logLik, q$logLik - 1e-6)
+    expect_gte(u$logLik, b$logLik - 1e-6)
+    nll <- function(t) {
+      p <- plogis(drop(u$X %*% t[1:3]))
+      finite_or(suppressWarnings(-sum(lagrangedist::dqpd2(d$y, 15L, p, t[4], t[5], log = TRUE))))
+    }
+    starts <- lapply(c(-0.008, 0.002, 0.008), function(e) unname(c(q$par[1:3], q$par[4] - e / 2, e)))
+    # nlminb() can stop short of a wall, so the search is also started at the reported solution
+    starts <- c(starts, list(unname(u$par)))
+    expect_lt(abs(u$logLik - best_nlminb(starts, nll)), 1e-4)
+    expect_equal(u$logLik, loglik_at(u, d$y, 15L), tolerance = 1e-10)
+    expect_gte(unname(u$par[5]), 0)
+  }
+})
+
+test_that("ZILKD in the full regime reaches the direct maximum of the observed likelihood", {
+  for (seed in 1:3) {
+    d <- sim_zilkd(seed, 1000L)
+    f <- lkdreg(y ~ x, formula.zi = ~1, data = d, family = "LKD", regime = "full")
+    g <- lkdreg(y ~ x, formula.zi = ~1, data = d, family = "GPD", regime = "full")
+    g0 <- lkdreg(y ~ x, data = d, family = "GPD", regime = "full")
+    # phi (1 - beta) = 1 + exp(p[3]) keeps the search inside the full domain
+    nll <- function(p) {
+      b <- plogis(p[4])
+      finite_or(-sum(lagrangedist::dzilkd(d$y, exp(p[1] + p[2] * d$x), (1 + exp(p[3])) / (1 - b),
+                                          b, plogis(p[5]), log = TRUE)))
+    }
+    ref <- best_nlminb(lapply(c(-5, -1, 0.5), function(e) c(1.3, 0.4, log(0.75), e, -0.85)), nll,
+                       lower = c(-5, -5, -25, -14, -12), upper = c(5, 5, 5, 6, 6))
+    expect_lt(abs(f$logLik - ref), 1e-4)
+    expect_gte(f$logLik, g$logLik - 1e-6)
+    expect_gte(g$logLik, g0$logLik - 1e-6)
+    expect_equal(f$logLik, loglik_at(f, d$y), tolerance = 1e-9)
+  }
+})
+
+test_that("LKD is never below GPD and NB1 in either regime", {
+  for (seed in 1:4) {
+    set.seed(seed)
+    x <- rnorm(200)
+    d <- data.frame(x, y = lagrangedist::rlkd(200, exp(1.2 + 0.4 * x), 0.5, 0.25, truncate = TRUE))
+    f <- lkdreg(y ~ x, data = d)
+    expect_gte(f$logLik, lkdreg(y ~ x, data = d, family = "GPD")$logLik - 1e-6)
+    expect_gte(f$logLik, lkdreg(y ~ x, data = d, family = "NB1")$logLik - 1e-6)
+    expect_equal(f$logLik, loglik_at(f, d$y), tolerance = 1e-9)
+  }
+})
+
+test_that("truncated GPD with small means reaches the interior maximum", {
+  set.seed(1)
+  x <- rnorm(4000, -1, 0.5)
+  y <- lagrangedist::rlkd(4000, mu = exp(x), phi = 0.4, beta = 0, truncate = TRUE)
+  f <- lkdreg(y ~ x, family = "GPD", regime = "truncated", data = data.frame(x, y))
+  expect_equal(f$convergence, 0L)
+  expect_gte(f$logLik, -2775.6264)
+  expect_true(all(is.finite(summary(f)$coefficients[, "Std. Error"])))
+})
+
+test_that("a maximum on the wall has code 4 and undefined standard errors for phi and beta", {
+  # Overdispersed NB1 data at a large scale: the full-regime maximum has phi (1 - beta) = 1
+  set.seed(1)
+  x <- rnorm(200)
+  y <- as.integer(100 * rnbinom(200, 2, mu = exp(1 + 0.3 * x)))
+  f <- lkdreg(y ~ x, data = data.frame(x, y), regime = "full")
+  expect_equal(f$convergence, 4L)
+  expect_match(f$message, "wall")
+  expect_equal(unname(f$phi[1] * (1 - f$beta[1])), 1, tolerance = 1e-4)
+  se <- summary(f)$coefficients[, "Std. Error"]
+  expect_true(all(is.finite(se[1:2])))
+  expect_true(all(is.na(se[3:4])))
+  expect_identical(unname(is.na(diag(vcov(f)))), c(FALSE, FALSE, TRUE, TRUE))
+  expect_output(print(summary(f)), "Message: maximum on a wall")
+  expect_output(print(f), "Convergence code 4")
+  expect_warning(local.influence(f), "convergence code 4")
+})
+
+test_that("a maximum at a support change has code 5 and no standard errors", {
+  set.seed(303)
+  x <- rnorm(400)
+  z <- rbinom(400, 1, 0.5)  # unused covariate; keeps the random stream of the design
+  y <- lagrangedist::rlkd(400, exp(1.2 + 0.4 * x), 0.5, 0, truncate = TRUE)
+  f <- lkdreg(y ~ x, data = data.frame(y, x))
+  expect_gte(f$logLik, -670.2795)
+  expect_equal(f$convergence, 5L)
+  expect_true(all(is.na(vcov(f))))
+})
+
+test_that("QPD-II at r = 0 with identity links has code 6", {
+  codes <- integer(0)
+  for (seed in 1:8) {
+    d <- sim_dgp2(seed)
+    u <- qpdreg(cbind(y, f) ~ x1 + x2, data = d, family = "QPD2",
+                link.s = "identity", link.r = "identity")
+    codes <- c(codes, u$convergence)
+    if (u$convergence == 6L) {
+      expect_lt(u$par[5], 1e-3)
+      se <- summary(u)$coefficients[, "Std. Error"]
+      expect_true(all(is.finite(se[1:3])))
+      expect_true(all(is.na(se[4:5])))
+    }
+  }
+  expect_true(6L %in% codes)
+  expect_true(all(codes %in% c(4L, 6L)))
+})
+
+test_that("a shape parameter running to its limit has code 7", {
+  d <- sim_zilkd(1, 1000L)
+  codes <- vapply(1:6, function(seed) {
+    set.seed(seed)
+    d$y <- lagrangedist::rlkd(1000L, exp(1 + 0.3 * d$x), 1.6, 0)
+    f <- lkdreg(y ~ x, data = d)
+    g <- lkdreg(y ~ x, data = d, family = "GPD")
+    expect_gte(f$logLik, g$logLik - 1e-6)
+    if (f$convergence == 7L) {
+      expect_true(is.na(vcov(f)[4, 4]))
+      # The other standard errors are those of the limiting model
+      expect_equal(unname(diag(vcov(f))[1:3]), unname(diag(vcov(g))), tolerance = 1e-3)
+    }
+    f$convergence
+  }, 0L)
+  expect_true(7L %in% codes)
+  expect_true(all(codes %in% c(0L, 7L)))
+})
+
+test_that("counts scaled by 1e5 are fitted, never below NB1", {
+  set.seed(1)
+  x <- rnorm(200)
+  y <- as.integer(1e5 * rnbinom(200, 2, mu = exp(1 + 0.3 * x)))
+  d <- data.frame(x, y)
+  f <- lkdreg(y ~ x, data = d)
+  expect_true(f$convergence %in% c(0L, 5L))
+  expect_gte(f$logLik, lkdreg(y ~ x, data = d, family = "NB1")$logLik - 1e-6)
+})
+
+test_that("inadmissible starts and iteration limits are reported", {
+  d <- sim_zilkd(2, 200L)
+  X <- cbind(1, d$x)
+  e <- lagrangereg:::lkd_fit_cpp(c(1, 0, 40), as.integer(d$y), X, X[, 1, drop = FALSE], rep(0, 200),
+                                 1L, 0L, -1L, 50L, 1e-10, 1e-8, FALSE)
+  expect_false(e$valid)
+  expect_equal(e$convergence, 2L)
+  expect_warning(f <- lkdreg(y ~ x, data = d, family = "GPD", control = lagrangereg.control(maxit = 1L)),
+                 "code 1")
+  expect_equal(f$convergence, 1L)
+  expect_true(all(is.na(vcov(f))))
+})
+
+test_that("engine derivatives agree with numerical differentiation", {
+  skip_if_not_installed("numDeriv")
+  check <- function(engine, par) {
+    ll <- function(p) engine(p)$ll
+    gr <- function(p) as.vector(engine(p)$grad)
+    args <- list(d = 1e-3, r = 6, eps = 1e-4)
+    e <- engine(par)
+    H <- numDeriv::jacobian(gr, par, method.args = args)
+    s <- sqrt(abs(diag(H)))
+    g <- numDeriv::grad(ll, par, method.args = args)
+    expect_lt(max(abs(g - e$grad) / pmax(abs(g), s)), 1e-6)
+    expect_lt(max(abs(H - e$hess) / outer(s, s)), 1e-5)
+  }
+  set.seed(11)
+  n <- 60L
+  X <- cbind(1, rnorm(n))
+  V <- cbind(1, rnorm(n))
+  Z <- matrix(1, n, 1)
+  o <- rnorm(n, 0, 0.1)
+  y <- rnbinom(n, 2, mu = exp(1 + 0.3 * X[, 2]))
+  y[1:12] <- 0L
+  # Wall distances 0.02 (near the wall) and 0.5 for the LKD
+  count <- list(list(0L, c(1, 0.3)), list(1L, c(1, 0.3, 0.6)), list(2L, c(1, 0.3, 0.5)),
+                list(3L, c(1, 0.3, log1p(exp(-0.5)) + 0.02, -0.5)),
+                list(3L, c(1, 0.3, log1p(exp(0.7)) + 0.5, 0.7)))
+  for (m in count) {
+    check(function(p) lagrangereg:::lkd_fit_cpp(p, y, X, Z, o, m[[1]], 1L, -1L, 0L, 1e-10, 1e-8, FALSE),
+          m[[2]])
+    k <- length(m[[2]])
+    check(function(p) lagrangereg:::zilkd_fit_cpp(p[1:k], p[-(1:k)], y, X, Z, V, o, m[[1]], 1L, -1L,
+                                                  0L, 1e-10, 1e-8, 0L, FALSE),
+          c(m[[2]], -1, 0.4))
+  }
+  size <- rep(c(8L, 12L), length.out = n)
+  yb <- rbinom(n, size, plogis(0.2 + 0.4 * X[, 2]))
+  for (link in 0:2) {
+    check(function(p) lagrangereg:::qpd2_fit_cpp(p, yb, size, X, Z, o, 3L, link, 2L, 0L, 1, 0L,
+                                                 1e-10, 1e-8, FALSE, FALSE), c(0.2, 0.4, 0.01, 0.03))
+  }
+})
+
+test_that("reference maxima are reached on published data sets", {
+  skip_if_not_installed("AER")
+  skip_if_not_installed("gamlss.data")
+  e <- new.env()
+  data("DoctorVisits", package = "AER", envir = e)
+  fm <- visits ~ gender + age + income + illness + reduced + health + private + freepoor +
+    freerepat + nchronic + lchronic
+  fit <- function(k, zi) {
+    lkdreg(fm, formula.zi = zi, data = e$DoctorVisits, family = k, regime = "full")
+  }
+  zi <- ~ illness + reduced + health + age
+  zigp <- fit("GPD", zi)
+  zilkd <- fit("LKD", zi)
+  expect_gte(zilkd$logLik, -3155.05)
+  expect_gte(zilkd$logLik, zigp$logLik - 1e-6)
+  expect_gte(zigp$logLik, fit("GPD", NULL)$logLik - 1e-6)
+
+  data("aep", package = "gamlss.data", envir = e)
+  a <- as.data.frame(e$aep)
+  a$inap <- a$y[, 1]
+  a$app <- a$y[, 2]
+  fa <- cbind(inap, app) ~ ward + year + loglos + sex + age
+  q <- qpdreg(fa, data = a, family = "QPD2", link.r = "log")
+  expect_gte(q$logLik, -2260.13)
+  expect_gte(q$logLik, qpdreg(fa, data = a, family = "QBD2")$logLik - 1e-6)
+  expect_gte(q$logLik, qpdreg(fa, data = a, family = "BetaBinomial")$logLik - 1e-6)
+})

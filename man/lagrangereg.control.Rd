@@ -14,16 +14,22 @@ lagrangereg.control(
 )
 }
 \arguments{
-\item{maxit}{Maximum number of Newton-Raphson / EM iterations (default \code{500L}).}
+\item{maxit}{Maximum number of Newton iterations from each starting value
+(default \code{500L}).}
 
-\item{reltol}{Relative log-likelihood convergence tolerance (default \code{1e-10}).}
+\item{reltol}{Convergence tolerance on the log-likelihood scale (default
+\code{1e-10}). Iterations stop when the predicted gain, half the squared Newton
+decrement, is below \code{10 * reltol}.}
 
-\item{gradtol}{Infinity-norm score convergence tolerance (default \code{1e-8}).}
+\item{gradtol}{Score tolerance along directions without curvature (default
+\code{1e-8}). Such a direction counts as flat when its score, in units of the
+square root of the information, is below \code{100 * gradtol}.}
 
 \item{vcov.type}{Covariance estimator: \code{"observed"} (default), \code{"expected"},
 or \code{"sandwich"}.}
 
-\item{n.threads}{Number of OpenMP threads (default \code{1L}).}
+\item{n.threads}{Not used: the computations run in one thread. The argument is
+accepted for compatibility.}
 
 \item{trace}{Logical; if \code{TRUE}, prints iteration trace.}
 }
@@ -32,6 +38,42 @@ A list of class \code{"lagrangereg.control"}.
 }
 \description{
 Auxiliary control function specifying convergence tolerances, covariance
-estimator type, OpenMP thread count, and verbosity for \code{lagrangereg()},
+estimator type, and verbosity for \code{lagrangereg()},
 \code{qpdreg()}, and \code{lkdreg()}.
 }
+\section{Convergence codes}{
+
+\code{\link[=qpdreg]{qpdreg()}} and \code{\link[=lkdreg]{lkdreg()}} maximize the log-likelihood by a trust-region Newton
+method with analytic derivatives from several starting values, and report the
+type of the solution in the components \code{convergence} (code) and \code{message}
+(text).
+\tabular{rl}{
+0 \tab Interior maximum: positive definite information and negligible
+predicted gain. Standard errors are available for all parameters. \cr
+1 \tab Iteration limit reached. Not a maximum. \cr
+2 \tab Inadmissible starting value. When no start is admissible the fitting
+function stops with an error. \cr
+3 \tab No further progress at a point where stationarity could not be
+verified. \cr
+4 \tab Maximum on a wall of the parameter domain:
+\eqn{\phi (1 - \beta) = 1}{phi (1 - beta) = 1} in \code{\link[=lkdreg]{lkdreg()}} with
+\code{regime = "full"}, or a face of the admissible polytope of
+\eqn{(p, s, r)} in \code{\link[=qpdreg]{qpdreg()}} with identity dispersion links. \cr
+5 \tab Maximum at a support change of the truncated model, where the
+log-likelihood is not differentiable. \cr
+6 \tab Stationary point with singular information. It includes QPD-II
+solutions with \eqn{r = 0} under identity links, where the scores of
+\eqn{s} and \eqn{r} are proportional. \cr
+7 \tab Supremum approached as a parameter runs to its limit, for example
+\code{eta.beta} to \eqn{-\infty}{-Inf} when \eqn{\beta = 0}{beta = 0}, or a
+zero-inflation intercept to \eqn{-\infty}{-Inf} when there is no
+inflation. Separated data and constant responses also have this code (or
+code 6). A linear predictor that reaches the bound of its admissible range
+is held there while the other parameters are optimized; \code{message} tells
+whether the log-likelihood still increases across that bound, in which
+case the value is not the supremum. \cr
+}
+The codes describe the solution locally; global optimality is not certified. A
+warning is given for codes 1 and 3.
+}
+

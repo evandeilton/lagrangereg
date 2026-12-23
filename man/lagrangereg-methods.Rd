@@ -64,3 +64,19 @@
 Standard R S3 methods and Gate G1 diagnostic/inference generics for objects
 of class \code{"lagrangereg"} (including subclasses \code{"qpdreg"} and \code{"lkdreg"}).
 }
+\section{Standard errors}{
+
+\code{vcov()} and \code{summary()} return \code{NA} for every parameter whose Wald standard
+error is undefined at the reported solution (see the convergence codes in
+\code{\link[=lagrangereg.control]{lagrangereg.control()}}):
+\describe{
+\item{Code 4 (wall)}{the dispersion and shape parameters of \code{\link[=lkdreg]{lkdreg()}}, and
+all parameters of \code{\link[=qpdreg]{qpdreg()}}. The other parameters get their covariance
+along the wall.}
+\item{Codes 6 and 7 (flat direction, limit)}{the parameters that move along
+the flat direction or run to a limit. The others get the covariance of the
+model with those parameters fixed.}
+\item{Codes 1, 3 and 5}{all parameters.}
+}
+}
+

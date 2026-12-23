@@ -1,6 +1,9 @@
 // [[Rcpp::depends(RcppArmadillo, lagrangedist)]]
+// Vector operations here are short; threads would only add overhead
+#define ARMA_DONT_USE_OPENMP
 #include <RcppArmadillo.h>
 #include <lagrangedist.h>
+#include "newton_tr.h"
 #ifdef _OPENMP
 #include <omp.h>
 #endif
@@ -10,45 +13,76 @@ using namespace lagrangedist::qpd2;
 
 namespace {
 
+// Largest value of a dispersion predictor on a log-type link and on the identity link. A
+// predictor that only enters through exp() may go far below zero.
+const double kMaxEta = 30.0;
+const double kFarEta = 1e5;  // s at its lower limit for part of the rows needs steep predictors
+const double kMaxIdentity = 1e6;
+const double kBoundTol = 1e-9;  // relative rounding allowance of a predictor on its bound
+
 // Mean link functions: 0 = logit, 1 = probit, 2 = cloglog, 3 = cauchit
 struct LinkEval {
   double p;
+  double q;    // 1 - p, computed from the predictor without cancellation
   double dp;   // dp / d(eta1)
   double d2p;  // d^2 p / d(eta1)^2
 };
 
+// Range of the mean predictor; tails below kMinTail are handled by use_small_tail()
+const double kMinTail = 1e-130;
+inline void mean_link_range(int link_code, double& lo, double& hi) noexcept {
+  lo = (link_code == 3) ? -1e8 : -1e4;
+  hi = (link_code == 3) ? 1e8 : (link_code == 2 ? kMaxEta : 1e4);
+}
+
 inline LinkEval eval_mean_link(double eta, int link_code) noexcept {
   LinkEval out{};
-  eta = std::max(-20.0, std::min(20.0, eta));
   if (link_code == 0) {
     // logit
-    const double p = 1.0 / (1.0 + std::exp(-eta));
-    const double q = 1.0 - p;
-    out.p = p;
-    out.dp = p * q;
-    out.d2p = p * q * (1.0 - 2.0 * p);
+    out.p = 1.0 / (1.0 + std::exp(-eta));
+    out.q = 1.0 / (1.0 + std::exp(eta));
+    out.dp = out.p * out.q;
+    out.d2p = out.dp * (1.0 - 2.0 * out.p);
   } else if (link_code == 1) {
     // probit
-    const double p = 0.5 * std::erfc(-eta / std::sqrt(2.0));
     const double phi = std::exp(-0.5 * eta * eta) / std::sqrt(2.0 * M_PI);
-    out.p = std::max(1e-12, std::min(1.0 - 1e-12, p));
+    out.p = 0.5 * std::erfc(-eta / std::sqrt(2.0));
+    out.q = 0.5 * std::erfc(eta / std::sqrt(2.0));
     out.dp = phi;
     out.d2p = -eta * phi;
   } else if (link_code == 2) {
     // cloglog: p = 1 - exp(-exp(eta))
-    const double ee = std::exp(std::min(eta, 3.5));
-    const double q = std::exp(-ee);
-    out.p = std::max(1e-12, std::min(1.0 - 1e-12, 1.0 - q));
-    out.dp = ee * q;
-    out.d2p = ee * q * (1.0 - ee);
+    const double ee = std::exp(eta);
+    out.q = std::exp(-ee);
+    out.p = -std::expm1(-ee);
+    out.dp = ee * out.q;
+    out.d2p = ee * out.q * (1.0 - ee);
   } else {
     // cauchit: p = 0.5 + atan(eta)/pi
     const double denom = 1.0 + eta * eta;
-    out.p = std::max(1e-12, std::min(1.0 - 1e-12, 0.5 + std::atan(eta) / M_PI));
+    out.p = (eta < -1.0) ? std::atan(-1.0 / eta) / M_PI : 0.5 + std::atan(eta) / M_PI;
+    out.q = (eta > 1.0) ? std::atan(1.0 / eta) / M_PI : 0.5 - std::atan(eta) / M_PI;
     out.dp = 1.0 / (M_PI * denom);
     out.d2p = -2.0 * eta / (M_PI * denom * denom);
   }
   return out;
+}
+
+// P(y | n, p, s, r) = P(n - y | n, 1 - p, s, r): an observation with p > 1/2 is evaluated through
+// its complement, which keeps full relative precision when p is close to 1. A tail probability
+// below kMinTail has no effect on an observation without events in that tail; with events the
+// log-likelihood is below -299 and the point is rejected (returns false).
+inline bool use_small_tail(LinkEval& le, int& y, int n) noexcept {
+  if (le.p > 0.5) {
+    std::swap(le.p, le.q);
+    le.dp = -le.dp;
+    le.d2p = -le.d2p;
+    y = n - y;
+  }
+  if (le.p >= kMinTail) return true;
+  le.p = kMinTail;
+  le.dp = le.d2p = 0.0;
+  return y == 0;
 }
 
 // Multiplicative log-sum-exp stabilized soft-min m_tau(p) and exact derivatives (Theorem 4)
@@ -103,15 +137,48 @@ inline SoftMinEval eval_softmin(double p, double tau) noexcept {
 
 struct QPD2EvalPack {
   bool valid;
+  bool range;       // rejected because a predictor left its representable range
   double ll;
   arma::vec grad;
   arma::mat hess;   // Observed Hessian H = d^2 L / d theta d theta^T
   arma::mat fisher; // Expected Fisher Information (computed on demand)
+  double noise;     // rounding error of ll
+  double cmin;      // smallest slack of the admissible polytope
+  double nu;        // total wall multiplier of the log-barrier
 };
+
+// Only identity dispersion links can reach the walls of the admissible polytope (Theorem 2)
+inline bool qpd2_has_walls(int model_code, int link_s_code, int link_r_code) noexcept {
+  return (model_code == 1 && link_s_code == 2) ||
+         (model_code == 3 && (link_s_code == 2 || link_r_code == 0));
+}
+
+inline void dispersion_range(bool identity, double& lo, double& hi) noexcept {
+  lo = identity ? -kMaxIdentity : -kFarEta;
+  hi = identity ? kMaxIdentity : kMaxEta;
+}
+
+// Dispersion predictor and r parameter; false when one is outside its representable range
+bool qpd2_dispersion_predictors(const arma::vec& par, const arma::mat& Z_s, arma::uword px,
+                                int model_code, int link_s_code, int link_r_code,
+                                arma::vec& eta2, double& eta_r) {
+  const arma::uword ps = Z_s.n_cols;
+  if (model_code == 1 || model_code == 3) eta2 = Z_s * par.subvec(px, px + ps - 1);
+  if (model_code == 2) eta_r = par[px];
+  if (model_code == 3) eta_r = par[px + ps];
+  double lo_s, hi_s, lo_r, hi_r;
+  dispersion_range(link_s_code == 2, lo_s, hi_s);
+  dispersion_range(model_code == 3 && link_r_code == 0, lo_r, hi_r);
+  auto inside = [](double a, double b, double lo, double hi) {
+    return a >= lo * (1.0 + kBoundTol) && b <= hi * (1.0 + kBoundTol);
+  };
+  return inside(eta2.min(), eta2.max(), lo_s, hi_s) && inside(eta_r, eta_r, lo_r, hi_r);
+}
 
 // model_code: 0 = Binomial, 1 = QBD2, 2 = BetaBinomial, 3 = QPD2
 // link_s_code: 0 = softmin, 1 = poly, 2 = identity, 3 = log
 // link_r_code: 0 = identity, 1 = log
+// mu_b > 0 adds the barrier of each slack of the polytope, with weight mu_b
 QPD2EvalPack eval_qpd2_model(const arma::vec& par,
                              const arma::ivec& y,
                              const arma::ivec& size,
@@ -124,7 +191,8 @@ QPD2EvalPack eval_qpd2_model(const arma::vec& par,
                              int link_r_code,
                              double tau,
                              int order,
-                             bool need_fisher) {
+                             bool need_fisher,
+                             double mu_b = 0.0) {
   const arma::uword m = y.n_elem;
   const arma::uword px = X.n_cols;
   const arma::uword ps = Z_s.n_cols;
@@ -132,6 +200,10 @@ QPD2EvalPack eval_qpd2_model(const arma::vec& par,
 
   QPD2EvalPack pack;
   pack.valid = false;
+  pack.range = false;
+  pack.noise = 0.0;
+  pack.cmin = std::numeric_limits<double>::infinity();
+  pack.nu = 0.0;
   pack.ll = -std::numeric_limits<double>::infinity();
   pack.grad.zeros(npar);
   if (order >= 2) pack.hess.zeros(npar, npar);
@@ -142,22 +214,30 @@ QPD2EvalPack eval_qpd2_model(const arma::vec& par,
   arma::vec eta2(m, arma::fill::zeros);
   double eta_r = 0.0;
 
-  if (model_code == 1) {
-    eta2 = arma::clamp(Z_s * par.subvec(px, px + ps - 1), -20.0, 12.0);
-  } else if (model_code == 2) {
-    eta_r = std::max(-20.0, std::min(12.0, par[px]));
-  } else if (model_code == 3) {
-    eta2 = arma::clamp(Z_s * par.subvec(px, px + ps - 1), -20.0, 12.0);
-    eta_r = std::max(-20.0, std::min(12.0, par[px + ps]));
+  // Predictors outside the representable range are inadmissible: the likelihood is always
+  // evaluated at the parameters that are reported
+  if (!qpd2_dispersion_predictors(par, Z_s, px, model_code, link_s_code, link_r_code, eta2, eta_r)) {
+    pack.range = true;
+    return pack;
   }
+  double lo1, hi1;
+  mean_link_range(link_code, lo1, hi1);
+  if (!(eta1.min() >= lo1 * (1.0 + kBoundTol) && eta1.max() <= hi1 * (1.0 + kBoundTol))) {
+    pack.range = true;
+    return pack;
+  }
+  const bool walls = qpd2_has_walls(model_code, link_s_code, link_r_code);
 
-  double total_ll = 0.0;
+  double total_ll = 0.0, round2 = 0.0;
 
   for (arma::uword i = 0; i < m; ++i) {
-    const int yi = y[i];
+    int yi = y[i];
     const int ni = size[i];
+    if (ni == 0) continue;  // no trials, no information
     const double dn = static_cast<double>(ni);
+    if ((i & 255) == 0) checkUserInterrupt();
     LinkEval le = eval_mean_link(eta1[i], link_code);
+    if (!use_small_tail(le, yi, ni)) return pack;
     const double pi = le.p;
 
     double si = 0.0, ri = 0.0;
@@ -205,6 +285,28 @@ QPD2EvalPack eval_qpd2_model(const arma::vec& par,
     QPD2Deriv d = qpd2_deriv_scalar(yi, ni, pi, si, ri, order, true);
     if (!d.valid) return pack;
     total_ll += d.ll;
+    const double lg = std::lgamma(dn + 1.0);
+    round2 += lg * lg;
+    if (walls && ni >= 2) {
+      // Numerator half-spaces {p, 1 - p} + k s + j r > 0 of the polytope
+      const double kk[4] = {dn, dn, 2.0, dn - 1.0}, jj[4] = {1.0, dn - 1.0, 1.0, dn - 2.0};
+      for (int side = 0; side < 2; ++side) {
+        const double sg = (side == 0) ? 1.0 : -1.0, base = (side == 0) ? le.p : le.q;
+        for (int v = 0; v < (ni >= 3 ? 4 : 3); ++v) {
+          const double c = base + kk[v] * si + jj[v] * ri;
+          pack.cmin = std::min(pack.cmin, c);
+          if (mu_b <= 0.0) continue;
+          if (!(c > 0.0)) return pack;
+          const ltr::Barrier bar(c);
+          const double w = mu_b * bar.d1, w2 = -mu_b * bar.d2;
+          total_ll += mu_b * bar.v;
+          pack.nu += w;
+          d.dp += w * sg; d.ds += w * kk[v]; d.dr += w * jj[v];
+          d.dpp -= w2; d.dps -= w2 * sg * kk[v]; d.dpr -= w2 * sg * jj[v];
+          d.dss -= w2 * kk[v] * kk[v]; d.dsr -= w2 * kk[v] * jj[v]; d.drr -= w2 * jj[v] * jj[v];
+        }
+      }
+    }
 
     if (order >= 1) {
       // Total derivatives wrt (eta1, eta2, eta_r)
@@ -297,14 +399,40 @@ QPD2EvalPack eval_qpd2_model(const arma::vec& par,
     }
   }
 
-  pack.valid = true;
   pack.ll = total_ll;
+  pack.noise = 1e-15 * std::sqrt(round2);
+  pack.valid = std::isfinite(total_ll) && pack.grad.is_finite() && pack.hess.is_finite();
   return pack;
+}
+
+// Null directions of the expected information of QPD-II among the parameters not in `dropped`.
+// At r = 0 the score of r is half the score of s (Theorem 5(d)), and P(y | p, s, r) equals
+// P(y | p, s + r, -r), so the observed information can be regular while the expected one is not.
+arma::mat qpd2_null_directions(const arma::mat& fisher, const arma::uvec& dropped) {
+  const arma::uvec keep = arma::find(dropped == 0);
+  arma::mat out;
+  if (keep.n_elem == 0) return out;
+  arma::mat A = fisher.submat(keep, keep);
+  const arma::vec d = arma::sqrt(A.diag());
+  if (!A.is_finite() || !(d.min() > 0.0)) return out;
+  A.each_col() /= d;
+  A.each_row() /= d.t();
+  arma::vec lam;
+  arma::mat Q;
+  if (!arma::eig_sym(lam, Q, A)) return out;
+  const arma::uvec null = arma::find(lam < 1e-7);
+  out.zeros(fisher.n_rows, null.n_elem);
+  for (arma::uword j = 0; j < null.n_elem; ++j) {
+    arma::vec v(fisher.n_rows, arma::fill::zeros);
+    v.elem(keep) = Q.col(null[j]);
+    out.col(j) = v;
+  }
+  return out;
 }
 
 } // anonymous namespace
 
-// Native C++ Damped Newton-Raphson / Levenberg-Marquardt Solver for QBD-II / QPD-II
+// Native C++ Trust-Region Newton Solver for QBD-II / QPD-II
 // [[Rcpp::export]]
 List qpd2_fit_cpp(const arma::vec& par_init,
                   const arma::ivec& y,
@@ -322,121 +450,99 @@ List qpd2_fit_cpp(const arma::vec& par_init,
                   double gradtol,
                   bool compute_fisher,
                   bool trace) {
-  arma::vec par = par_init;
-  const arma::uword npar = par.n_elem;
+  arma::vec scale = ltr::column_scale(X);
+  const arma::mat Xs = X.each_row() / scale.t();
+  const arma::vec scale_s = ltr::column_scale(Z_s);
+  const arma::mat Zs = Z_s.each_row() / scale_s.t();
+  if (model_code == 1 || model_code == 3) scale = arma::join_cols(scale, scale_s);
+  if (model_code >= 2) scale = arma::join_cols(scale, arma::vec(1, arma::fill::ones));
 
-  QPD2EvalPack cur = eval_qpd2_model(par, y, size, X, Z_s, offset,
-                                     model_code, link_code, link_s_code, link_r_code,
-                                     tau, 2, false);
-  if (!cur.valid) {
-    stop("Initial parameter values are outside the admissible QPD-II/QBD-II domain.");
+  auto obj = [&](const arma::vec& p, int order, double mu_b) {
+    const QPD2EvalPack k = eval_qpd2_model(p, y, size, Xs, Zs, offset, model_code, link_code,
+                                           link_s_code, link_r_code, tau, order, false, mu_b);
+    ltr::Eval e;
+    e.valid = k.valid; e.range = k.range; e.ll = k.ll; e.noise = k.noise;
+    e.grad = k.grad; e.hess = k.hess; e.cmin = k.cmin; e.nu = k.nu;
+    return e;
+  };
+  ltr::Options opt;
+  opt.maxit = maxit;
+  opt.dec_tol = 10.0 * reltol;
+  opt.flat_tol = 100.0 * gradtol;
+  opt.walls = qpd2_has_walls(model_code, link_s_code, link_r_code);
+  opt.trace = trace;
+  // Bounds of the predictors as rows on the parameter vector
+  const arma::uword m = X.n_rows, px = X.n_cols, npar = scale.n_elem;
+  const bool has_s = model_code == 1 || model_code == 3, has_r = model_code >= 2;
+  ltr::Bounds B;
+  B.C.zeros(m + (has_s ? m : 0) + (has_r ? 1 : 0), npar);
+  B.lo.set_size(B.C.n_rows);
+  B.hi.set_size(B.C.n_rows);
+  double lo, hi;
+  mean_link_range(link_code, lo, hi);
+  B.C.submat(0, 0, m - 1, px - 1) = Xs;
+  B.lo.head(m) = lo - offset;
+  B.hi.head(m) = hi - offset;
+  if (has_s) {
+    dispersion_range(link_s_code == 2, lo, hi);
+    B.C.submat(m, px, 2 * m - 1, px + Zs.n_cols - 1) = Zs;
+    B.lo.subvec(m, 2 * m - 1).fill(lo);
+    B.hi.subvec(m, 2 * m - 1).fill(hi);
   }
-
-  double lambda = 1e-6;
-  int converged = 1;
-  int iter = 0;
-
-  for (; iter < maxit; ++iter) {
-    const double g_inf = arma::max(arma::abs(cur.grad));
-    const double scale_ll = std::max(1.0, std::abs(cur.ll));
-    if (trace) {
-      Rprintf("iter %3d: ll = %.8f, ||grad||_inf = %.3e, lambda = %.2e\n",
-              iter, cur.ll, g_inf, lambda);
-    }
-    if (g_inf < gradtol || (g_inf / scale_ll) < gradtol) {
-      converged = 0;
-      break;
-    }
-
-    // Attempt Cholesky on A = -H; fall back to Levenberg-Marquardt damping if indefinite / ill-conditioned
-    arma::mat A = -cur.hess;
-    A = 0.5 * (A + A.t());
-    arma::vec diag_scale = arma::clamp(arma::abs(A.diag()), 1.0, 1e8);
-    arma::vec step(npar, arma::fill::zeros);
-    bool solved = false;
-
-    for (int damp_try = 0; damp_try < 18; ++damp_try) {
-      arma::mat A_reg = A;
-      if (damp_try > 0) {
-        A_reg.diag() += lambda * diag_scale;
-      }
-      arma::mat R_chol;
-      if (arma::chol(R_chol, A_reg)) {
-        if (arma::rcond(A_reg) > 1e-13) {
-          step = arma::solve(arma::trimatu(R_chol),
-                             arma::solve(arma::trimatl(R_chol.t()), cur.grad));
-          if (arma::dot(cur.grad, step) > 0.0) {
-            solved = true;
-            break;
-          }
-        }
-      }
-      lambda = std::min(1e10, std::max(1e-6, lambda * 10.0));
-    }
-
-    if (!solved) {
-      // Steepest ascent fallback
-      step = cur.grad / std::max(1.0, arma::norm(cur.grad, 2));
-    }
-
-    // Fast Armijo + Polytope Feasibility Backtracking Line Search (order = 0 only!)
-    double alpha = 1.0;
-    const double slope = arma::dot(cur.grad, step);
-    bool accepted = false;
-    arma::vec cand_best = par;
-    double ll_next = cur.ll;
-
-    for (int ls = 0; ls < 30; ++ls) {
-      arma::vec cand = par + alpha * step;
-      QPD2EvalPack trial = eval_qpd2_model(cand, y, size, X, Z_s, offset,
-                                           model_code, link_code, link_s_code, link_r_code,
-                                           tau, 0, false);
-      if (trial.valid && trial.ll >= cur.ll + 1e-4 * alpha * slope) {
-        cand_best = cand;
-        ll_next = trial.ll;
-        accepted = true;
-        break;
-      }
-      alpha *= 0.5;
-    }
-
-    if (!accepted) {
-      if ((g_inf / scale_ll) < 1e-5) {
-        converged = 0;
-      }
-      break;
-    }
-
-    const double step_inf = arma::max(arma::abs(alpha * step));
-    const double rel_imp = std::abs(ll_next - cur.ll) / scale_ll;
-    par = cand_best;
-    cur = eval_qpd2_model(par, y, size, X, Z_s, offset,
-                          model_code, link_code, link_s_code, link_r_code,
-                          tau, 2, false);
-    lambda = std::max(1e-9, lambda * 0.25);
-
-    if (rel_imp < reltol && ((arma::max(arma::abs(cur.grad)) / scale_ll) < 1e-6 || step_inf < 1e-9)) {
-      converged = 0;
-      ++iter;
-      break;
-    }
+  if (has_r) {
+    dispersion_range(model_code == 3 && link_r_code == 0, lo, hi);
+    B.C(B.C.n_rows - 1, npar - 1) = 1.0;
+    B.lo[B.C.n_rows - 1] = lo;
+    B.hi[B.C.n_rows - 1] = hi;
   }
+  ltr::Fit f = ltr::maximize(obj, par_init % scale, opt, static_cast<int>(m), B);
+  ltr::check_supremum(f);
 
-  // Final evaluation (with optional exact expected Fisher matrix)
+  // Final evaluation with the original designs (and the exact expected Fisher matrix when needed)
+  const arma::vec par = f.par / scale;
+  const bool check_fold = model_code == 3 && (f.code == ltr::OK || f.code == ltr::LIMIT);
   QPD2EvalPack fin = eval_qpd2_model(par, y, size, X, Z_s, offset,
                                      model_code, link_code, link_s_code, link_r_code,
-                                     tau, 2, compute_fisher);
+                                     tau, 2, compute_fisher || check_fold);
+  const bool ok = f.code != ltr::BADSTART && fin.valid;
 
-  double cond_hess = arma::cond(-fin.hess);
+  arma::uvec affected, dropped;
+  ltr::split_affected(f, affected, dropped);
+  if (ok && check_fold) {
+    const arma::mat null = qpd2_null_directions(fin.fisher, dropped);
+    if (null.n_cols > 0) {
+      ltr::Fit g = f;
+      g.code = ltr::FLAT;
+      g.dir = null;
+      arma::uvec a2, d2;
+      ltr::split_affected(g, a2, d2);
+      affected = arma::max(affected, a2);
+      dropped = arma::max(dropped, d2);
+      f.code = ltr::FLAT;
+    }
+  }
+  // The walls of the polytope involve p, s and r
+  if (f.code == ltr::WALL) affected.ones();
+  arma::mat hw = f.hess_wall;
+  if (hw.n_elem > 0) hw %= scale * scale.t();
+
   return List::create(
+    _["valid"] = ok,
     _["par"] = par,
     _["ll"] = fin.ll,
     _["grad"] = fin.grad,
     _["hess"] = fin.hess,
-    _["fisher"] = fin.fisher,
-    _["cond.hess"] = cond_hess,
-    _["iterations"] = iter,
-    _["convergence"] = converged
+    _["fisher"] = compute_fisher ? fin.fisher : arma::mat(),
+    _["cond.hess"] = ok ? arma::cond(-fin.hess) : NA_REAL,
+    _["iterations"] = f.iter,
+    _["convergence"] = f.code,
+    _["decrement"] = f.decrement,
+    _["wall.multiplier"] = f.wall_mult,
+    _["hess.wall"] = hw,
+    _["wall.score"] = f.wall_score,
+    _["at.bound"] = f.held,
+    _["affected"] = arma::conv_to<std::vector<int>>::from(affected),
+    _["dropped"] = arma::conv_to<std::vector<int>>::from(dropped)
   );
 }
 
@@ -466,18 +572,17 @@ List qpd2_local_influence_cpp(const arma::vec& par,
   arma::vec eta1 = X * beta + offset;
   arma::vec eta2(m, arma::fill::zeros);
   double eta_r = 0.0;
-  if (model_code == 1) eta2 = arma::clamp(Z_s * par.subvec(px, px + ps - 1), -20.0, 12.0);
-  else if (model_code == 2) eta_r = std::max(-20.0, std::min(12.0, par[px]));
-  else if (model_code == 3) {
-    eta2 = arma::clamp(Z_s * par.subvec(px, px + ps - 1), -20.0, 12.0);
-    eta_r = std::max(-20.0, std::min(12.0, par[px + ps]));
+  if (!qpd2_dispersion_predictors(par, Z_s, px, model_code, link_s_code, link_r_code, eta2, eta_r)) {
+    stop("The model cannot be evaluated at the supplied parameters.");
   }
 
   for (arma::uword i = 0; i < m; ++i) {
-    const int yi = y[i];
+    int yi = y[i];
     const int ni = size[i];
+    if (ni == 0) continue;
     const double dn = static_cast<double>(ni);
     LinkEval le = eval_mean_link(eta1[i], link_code);
+    if (!use_small_tail(le, yi, ni)) stop("The model cannot be evaluated at the supplied parameters.");
     const double pi = le.p;
 
     double si = 0.0, ri = 0.0, ds_dp = 0.0, ds_de2 = 0.0, dr_der = 0.0;

@@ -45,10 +45,14 @@ submodel \eqn{\mathrm{logit}(\pi_i) = v_i^\top \alpha} (default \code{NULL}).}
 
 \item{control}{Control list created by \code{\link[=lagrangereg.control]{lagrangereg.control()}}.}
 
-\item{...}{Additional arguments passed to \code{\link[=lagrangereg.control]{lagrangereg.control()}}.}
+\item{...}{Arguments of \code{\link[=lagrangereg.control]{lagrangereg.control()}}, which override those in
+\code{control}. Other arguments are an error.}
 }
 \value{
-An object of class \code{c("lkdreg", "lagrangereg")}.
+An object of class \code{c("lkdreg", "lagrangereg")}. The components
+\code{convergence} and \code{message} describe the solution; the codes are listed in
+\code{\link[=lagrangereg.control]{lagrangereg.control()}}. Standard errors that are undefined at the solution
+are \code{NA} in \code{vcov}.
 }
 \description{
 Fits regression models for count data \eqn{Y_i \in \{0, 1, 2, \dots\}} using
@@ -57,4 +61,29 @@ the orthogonally parameterized Lagrangian Katz (\code{"LKD"}), Generalized Poiss
 families with fixed or varying dispersion (\code{formula.phi}), optional
 zero-inflation (\code{formula.zi}), and truncated normalized underdispersion
 (\code{regime = "truncated"} or \code{"auto"}).
+}
+\details{
+Zero-inflated models start with a few EM iterations and continue with Newton
+steps on the observed-data log-likelihood.
+
+Every model is also started from the fits of its submodels, and the best point
+found is returned. Up to 1e-8, its log-likelihood is therefore not below that of
+these submodels fitted with the same data and settings:
+\itemize{
+\item the same family with constant dispersion, with constant inflation, or
+without inflation (when the constant is in the span of the covariates);
+\item the full regime, for \code{regime = "auto"} or \code{"truncated"} without \code{t.cap};
+\item GPD within LKD, NB1 within LKD with constant dispersion, and Poisson
+within all families.
+}
+This does not imply that the global maximum is found.
+
+The predictors are restricted to \eqn{[-300, 30]}{[-300, 30]} for
+\eqn{\log \mu}{log mu} and for the NB1 dispersion, \eqn{[-30, 30]}{[-30, 30]}
+for \eqn{\log \phi}{log phi} and \code{eta.beta}, and \eqn{[-10^5, 10^5]}{[-1e5, 1e5]}
+for the inflation part.
+
+The end of the support of the truncated model is computed with a relative
+tolerance of 1e-12, so at a parameter value where the support size changes the
+log-likelihood is the one-sided limit.
 }
