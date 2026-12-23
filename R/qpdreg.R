@@ -132,9 +132,8 @@
 #'   (\eqn{\beta}{beta}), `dispersion` (\eqn{\delta}{delta}) and `r`
 #'   (\eqn{\eta_r}{eta_r}, on the link scale); absent parts have length zero.}
 #' \item{par}{all estimates in one vector, with names prefixed `s:` and `r:`.}
-#' \item{vcov}{covariance matrix from the inverse observed information, or the
-#'   expected one with `vcov.type = "expected"`; `NA` where the Wald standard
-#'   error is undefined.}
+#' \item{vcov}{covariance matrix of the type `vcov.type` of
+#'   [lagrangereg.control()]; `NA` where the Wald standard error is undefined.}
 #' \item{hessian}{observed Hessian of the log-likelihood at `par`.}
 #' \item{fisher}{expected Fisher information with `vcov.type = "expected"`, and
 #'   an empty matrix otherwise.}
@@ -156,6 +155,8 @@
 #' \item{y, size, X, Z.s, offset}{successes, trials, design matrices and
 #'   offset.}
 #' \item{terms, formula, formula.s, model}{terms, formulas and model frame.}
+#' \item{design}{list with the terms, factor levels and contrasts of the
+#'   submodels, used for new data.}
 #' \item{control}{the control list used.}
 #'
 #' @references
@@ -187,6 +188,7 @@
 #' c(Binomial = bin$convergence, QBD2 = qbd$convergence)
 #' lrtest(bin, qbd)
 #' predict(qbd, newdata = data.frame(x = c(-1, 0, 1)), type = "prob")
+#' predict(qbd, newdata = data.frame(x = c(-1, 0, 1)), size = 10)
 #' head(residuals(qbd, type = "quantile", seed = 1))
 #'
 #' # Affected fetuses in litters of Dutch rabbits under four treatment groups
@@ -268,7 +270,8 @@ qpdreg <- function(formula,
   off <- model.offset(mf)
   if (is.null(off)) off <- rep(0.0, m) else off <- as.double(off)
 
-  Z_s <- model.matrix(formula.s, data = if (is.data.frame(data)) data[rownames(mf), , drop = FALSE] else mf)
+  des_s <- submodel_design(formula.s, if (is.data.frame(data)) data[rownames(mf), , drop = FALSE] else mf)
+  Z_s <- des_s$matrix
   ps <- ncol(Z_s)
 
   link_code <- switch(link, logit = 0L, probit = 1L, cloglog = 2L, cauchit = 3L)
@@ -461,17 +464,7 @@ qpdreg <- function(formula,
     delta_hat <- par_hat[(px + 1L):(px + ps)]
     names(delta_hat) <- colnames(Z_s)
     eta2 <- as.vector(Z_s %*% delta_hat)
-    if (link.s == "softmin") {
-      min_pq <- pmin(p_hat, q_hat)
-      m_tau <- min_pq * exp(-(1 / tau) * log1p(exp(-tau * abs(log(q_hat) - log(p_hat)))))
-      s_vec <- (m_tau / size) * (exp(eta2) - 1)
-    } else if (link.s == "poly") {
-      s_vec <- (p_hat * q_hat / size) * (exp(eta2) - 1)
-    } else if (link.s == "identity") {
-      s_vec <- eta2
-    } else {
-      s_vec <- exp(eta2)
-    }
+    s_vec <- dispersion_s(eta2, p_hat, q_hat, size, link.s, tau)
   }
   s_vec[!has_trials] <- 0.0
   if (family == "BetaBinomial") {
@@ -493,13 +486,12 @@ qpdreg <- function(formula,
   has_fisher <- nrow(fisher) == length(par_hat)
   if (has_fisher) rownames(fisher) <- colnames(fisher) <- par_names
   wald <- wald_info(fit)
-  vcov_mat <- wald_vcov(if (has_fisher) fisher else -hess, wald)
   warn_not_converged(fit)
 
   ll <- as.double(fit$ll)
   k <- length(par_hat)
 
-  structure(list(
+  out <- structure(list(
     call = cl,
     family = family,
     model.type = "bounded",
@@ -509,7 +501,7 @@ qpdreg <- function(formula,
     tau = tau,
     coefficients = list(mean = beta_hat, dispersion = delta_hat, r = r_par_hat),
     par = par_hat,
-    vcov = vcov_mat,
+    vcov = NULL,
     hessian = hess,
     fisher = fisher,
     cond.hess = fit$cond.hess,
@@ -533,9 +525,12 @@ qpdreg <- function(formula,
     Z.s = Z_s,
     offset = off,
     terms = terms(mf),
+    design = list(mean = design_info(X, terms(mf), mf)$info, dispersion = des_s$info),
     formula = formula,
     formula.s = formula.s,
     model = mf,
     control = control
   ), class = c("qpdreg", "lagrangereg"))
+  out$vcov <- covariance(out, control$vcov.type)
+  out
 }

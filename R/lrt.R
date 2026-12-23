@@ -1,0 +1,146 @@
+# Internal rules of lrtest(): nesting checks and reference distribution
+
+is_constant <- function(M) ncol(M) == 1L && max(M) - min(M) < 1e-12 && abs(M[1L]) > 1e-12
+
+# TRUE when the columns of A are linear combinations of the columns of B
+in_span <- function(A, B) {
+  res <- as.matrix(qr.resid(qr(B), A))
+  all(sqrt(colSums(res^2)) <= 1e-7 * pmax(sqrt(colSums(as.matrix(A)^2)), 1e-300))
+}
+
+# Dispersion design of a fit, or NULL for families without a dispersion submodel
+dispersion_design <- function(m) {
+  if (m$family %in% c("Poisson", "Binomial", "BetaBinomial")) return(NULL)
+  if (m$model.type == "bounded") m$Z.s else m$Z.phi
+}
+
+# Stop unless m0 is a submodel of m1 fitted to the same response
+check_nested <- function(m0, m1) {
+  fail <- function(...) stop("The models are not nested: ", ..., ".", call. = FALSE)
+  larger <- list(Poisson = c("GPD", "NB1", "LKD"), GPD = "LKD", NB1 = "LKD",
+                 Binomial = c("BetaBinomial", "QBD2", "QPD2"), BetaBinomial = "QPD2", QBD2 = "QPD2")
+  if (m0$model.type != m1$model.type || m0$nobs != m1$nobs || length(m0$y) != length(m1$y) ||
+      any(m0$y != m1$y) || !identical(m0$size, m1$size)) {
+    stop("The models must be fitted to the same response.", call. = FALSE)
+  }
+  if (m0$df == m1$df) fail("they have the same number of parameters")
+  if (m0$family != m1$family && !m1$family %in% larger[[m0$family]]) {
+    fail(m0$family, " is not a submodel of ", m1$family)
+  }
+  # Rows without trials do not enter the likelihood
+  use <- if (m0$model.type == "bounded") m0$size > 0L else rep(TRUE, length(m0$y))
+  rows <- function(M) M[use, , drop = FALSE]
+  if (!in_span(cbind(rows(m0$X), (m0$offset - m1$offset)[use]), rows(m1$X))) {
+    fail("the mean submodel of the smaller one is not contained in that of the larger one")
+  }
+  Z0 <- dispersion_design(m0)
+  Z1 <- dispersion_design(m1)
+  one <- matrix(1.0, sum(use), 1L)
+  # The dispersion of these null families is reached as the constant of the predictor varies
+  needs_one <- paste(m0$family, m1$family) %in% c("Poisson NB1", "NB1 LKD") ||
+    (is.null(Z0) && identical(m1$link.s, "log"))
+  if (!is.null(Z1) && ((!is.null(Z0) && !in_span(rows(Z0), rows(Z1))) || (needs_one && !in_span(one, rows(Z1))))) {
+    fail("the dispersion submodel of the smaller one is not contained in that of the larger one")
+  }
+  if (m0$model.type == "bounded") {
+    if (m0$link != m1$link) fail("the mean links differ")
+    if (!is.null(Z0) && !is.null(Z1) &&
+        (m0$link.s != m1$link.s || (m0$link.s == "softmin" && m0$tau != m1$tau))) fail("the links of s differ")
+    if (m0$family == "QPD2" && m0$link.r != m1$link.r) fail("the links of r differ")
+    return(invisible())
+  }
+  if (m0$family == "NB1" && m1$family == "LKD" && !is_constant(m0$Z.phi)) {
+    fail("NB1 with covariates in the dispersion is not a submodel of LKD")
+  }
+  cap <- function(m) if (m$regime == "full") -1L else cap_code(m$t.cap)
+  if (cap(m0) != cap(m1)) fail("the supports are truncated at different points")
+  if (m0$family %in% c("GPD", "LKD") && m0$regime != "full" && m1$regime == "full") {
+    fail("the smaller one is not restricted to the full regime")
+  }
+  if (isTRUE(m0$zero.inflated)) {
+    if (!isTRUE(m1$zero.inflated)) fail("only the smaller one has zero inflation")
+    if (!in_span(m0$V.zi, m1$V.zi)) fail("the zero-inflation submodels are not nested")
+  } else if (isTRUE(m1$zero.inflated) && !in_span(one, m1$V.zi)) {
+    fail("the zero-inflation submodel has no constant, so it does not contain pi = 0")
+  }
+  invisible()
+}
+
+# TRUE when a change of the coefficients of s gives the same change of s in every row with two or
+# more trials. The scores of s and r are then proportional at r = 0 and the information is singular.
+singular_at_r0 <- function(m0, m1) {
+  use <- m0$size >= 2L
+  if (!any(use)) return(TRUE)
+  prob <- mean_prob(m0$linear.predictors, m0$link)
+  slope <- switch(m1$link.s,
+    identity = rep(1.0, length(use)),
+    log = m0$s,
+    m0$s + softmin_scale(prob$p, prob$q, m0$size, m1$link.s, m1$tau)
+  )
+  !is.null(constant_coef((m1$Z.s * slope)[use, , drop = FALSE]))
+}
+
+# Reference distribution of the likelihood ratio statistic. Each difference between the models has
+# one of three kinds: "regular" (null value interior, regular information), "boundary" (one
+# parameter on the boundary) or "unknown". One boundary parameter alone gives the mixture of Self
+# and Liang (1987, Case 5); regular differences alone give the chi-square distribution.
+lrt_reference <- function(m0, m1, df) {
+  regular <- list(kind = "regular", note = "")
+  boundary <- function(note) list(kind = "boundary", note = note)
+  unknown <- function(note) list(kind = "unknown", note = note)
+  Z1 <- dispersion_design(m1)
+  one_par <- !is.null(Z1) && is_constant(Z1)
+  slopes <- "the coefficients of the covariates are not identified under the null model"
+  full <- identical(m1$regime, "full")
+  # Null value s = 0: interior except for the log link
+  s_zero <- if (!identical(m1$link.s, "log")) regular else if (one_par) {
+    boundary("s = 0 is on the boundary of the parameter space")
+  } else {
+    unknown(paste("s = 0 is on the boundary and", slopes))
+  }
+  r_zero <- function() {
+    if (singular_at_r0(m0, m1)) return(unknown("the information of (s, r) is singular at r = 0"))
+    if (m1$link.r == "log") boundary("r = 0 is on the boundary of the parameter space") else regular
+  }
+  fold <- unknown("beta = 0 is a fold of the LKD, where the score of beta is zero")
+
+  family <- switch(paste(m0$family, m1$family),
+    "Poisson GPD" = if (!full) regular else if (one_par) {
+      boundary("phi = 1 is on the boundary of the full regime")
+    } else {
+      unknown("phi = 1 is on the boundary of the full regime for several coefficients")
+    },
+    "Poisson NB1" = if (one_par) boundary("phi = 1 is on the boundary of the parameter space") else {
+      unknown(paste("phi = 1 is on the boundary and", slopes))
+    },
+    "Poisson LKD" = , "GPD LKD" = fold,
+    "NB1 LKD" = if (full) unknown("the NB1 is on the wall phi (1 - beta) = 1 of the full regime") else regular,
+    "Binomial BetaBinomial" = boundary("r = 0 is on the boundary of the parameter space"),
+    "Binomial QBD2" = , "BetaBinomial QPD2" = s_zero,
+    "Binomial QPD2" = if (s_zero$kind == "regular") r_zero() else {
+      unknown("s = 0 is on the boundary and the information of (s, r) is singular at r = 0")
+    },
+    "QBD2 QPD2" = r_zero(),
+    regular
+  )
+  zero <- if (isTRUE(m0$zero.inflated) || !isTRUE(m1$zero.inflated)) regular else if (is_constant(m1$V.zi)) {
+    boundary("pi = 0 is on the boundary of the parameter space")
+  } else {
+    unknown(paste("pi = 0 is on the boundary and", slopes))
+  }
+  # A null estimate at a wall, a limit or a flat direction is not interior
+  null <- if (m0$convergence %in% 4:7) {
+    unknown(sprintf("the null fit is not an interior maximum (convergence code %d)", m0$convergence))
+  } else {
+    regular
+  }
+
+  steps <- list(family, zero, null)
+  kind <- vapply(steps, `[[`, "", "kind")
+  note <- vapply(steps, `[[`, "", "note")
+  if (any(kind == "unknown")) return(steps[[which(kind == "unknown")[1L]]])
+  if (!any(kind == "boundary")) return(regular)
+  note <- paste(note[kind == "boundary"], collapse = "; ")
+  if (df > 1L) return(unknown(paste0(note, ", and other parameters are tested at the same time")))
+  boundary(note)
+}

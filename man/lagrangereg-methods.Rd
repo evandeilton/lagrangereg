@@ -22,7 +22,7 @@
 
 \method{coef}{lagrangereg}(object, what = c("all", "mean", "dispersion", "shape", "zero"), ...)
 
-\method{vcov}{lagrangereg}(object, type = c("observed", "expected", "sandwich"), ...)
+\method{vcov}{lagrangereg}(object, type = NULL, ...)
 
 \method{logLik}{lagrangereg}(object, ...)
 
@@ -33,7 +33,10 @@
 \method{predict}{lagrangereg}(
   object,
   newdata = NULL,
-  type = c("response", "prob", "mean", "dispersion", "zero", "link", "nominal"),
+  type = c("response", "prob", "mean", "mu", "dispersion", "shape", "zero", "link",
+    "nominal"),
+  offset = NULL,
+  size = NULL,
   ...
 )
 
@@ -56,12 +59,20 @@ method of the summary and otherwise not used.}
 \item{what}{Component returned by \code{coef()}: \code{"all"} (default), \code{"mean"},
 \code{"dispersion"}, \code{"shape"} or \code{"zero"}.}
 
-\item{type}{For \code{vcov()}, \code{"observed"} (default), \code{"expected"} or
-\code{"sandwich"}; for \code{predict()}, \code{"response"} (default), \code{"prob"}, \code{"mean"},
-\code{"dispersion"}, \code{"zero"}, \code{"link"} or \code{"nominal"}; for \code{residuals()},
+\item{type}{For \code{vcov()}, \code{"observed"}, \code{"expected"} or \code{"sandwich"}, and \code{NULL}
+(default) for the matrix chosen in the fit; for \code{predict()}, one of the
+types of the section Predictions (default \code{"response"}); for \code{residuals()},
 \code{"quantile"} (default), \code{"pearson"} or \code{"response"}.}
 
 \item{newdata}{Optional data frame for predictions.}
+
+\item{offset}{Numeric values, one or one per row of \code{newdata}, added to the
+linear predictor of the mean. Required with \code{newdata} when the model was
+fitted with the argument \code{offset}.}
+
+\item{size}{Number of trials of the rows of \code{newdata}, one value or one per
+row, for \code{\link[=qpdreg]{qpdreg()}} models. By default it is taken from the response of the
+model formula, when all of its variables are in \code{newdata}.}
 
 \item{seed}{Optional seed, passed to \code{\link[=set.seed]{set.seed()}}, for randomized quantile
 residuals. A seed changes the state of the random number generator of the
@@ -88,12 +99,18 @@ apply. \code{nobs()} returns the number of observations, \code{fitted()} the com
 \code{fitted.values} (see \code{\link[=lkdreg]{lkdreg()}} and \code{\link[=qpdreg]{qpdreg()}}), and \code{\link[stats:confint]{stats::confint()}} gives
 Wald intervals from \code{coef()} and \code{vcov()}.
 
-\code{vcov()} returns the covariance matrix stored in the fit, which is based on
-the observed information unless a \code{\link[=qpdreg]{qpdreg()}} model is fitted with
-\code{vcov.type = "expected"}; this holds for \code{type = "observed"} as well. With
-\code{type = "expected"} the inverse expected information is returned when the fit
-stores it, and the stored matrix otherwise. No sandwich estimator is
-computed: \code{type = "sandwich"} returns the stored matrix.
+\code{vcov()} returns the covariance matrix stored in the fit, which is of the
+type \code{vcov.type} of \code{\link[=lagrangereg.control]{lagrangereg.control()}}. With \eqn{A}{A} the observed
+information, minus the Hessian of the log-likelihood, and \eqn{u_i}{u_i} the
+score of observation \eqn{i}{i} at the estimates, the argument \code{type} gives
+\describe{
+\item{\code{"observed"}}{\eqn{A^{-1}}{A^-1}.}
+\item{\code{"expected"}}{the inverse of the expected information, for
+\code{\link[=qpdreg]{qpdreg()}} only; an error for \code{\link[=lkdreg]{lkdreg()}}.}
+\item{\code{"sandwich"}}{\eqn{A^{-1} B A^{-1}}{A^-1 B A^-1} with
+\eqn{B = \sum_i u_i u_i^\top}{B = sum_i u_i u_i'} (White, 1982), without
+a small-sample factor.}
+}
 }
 
 \section{Summary and printing}{
@@ -107,37 +124,43 @@ print methods return their argument invisibly.
 
 \section{Predictions}{
 
-Without \code{newdata}, \code{predict()} returns a component of the fit, one value per
-observation.\tabular{lll}{
+\code{predict()} returns one value per observation, or per row of \code{newdata}. The
+meaning of \code{type} is the same in both cases. \eqn{E(C)}{E(C)} is the mean of
+the count distribution without zero inflation: \eqn{\mu}{mu} for an
+observation that is not truncated, and the sum
+\eqn{\sum_y y P(y)}{sum_y y P(y)} over the finite support for a truncated one
+(see \code{\link[=lkdreg]{lkdreg()}}).\tabular{lll}{
    \code{type} \tab \code{"lkdreg"} \tab \code{"qpdreg"} \cr
-   \code{"response"} \tab \eqn{(1-\pi)\mu}{(1 - pi) mu} \tab \eqn{n p}{n p} \cr
-   \code{"prob"} \tab \eqn{(1-\pi)\mu}{(1 - pi) mu} \tab \eqn{p}{p} \cr
-   \code{"mean"} \tab \eqn{\mu}{mu} \tab \eqn{n p}{n p} \cr
-   \code{"nominal"} \tab \eqn{\mu}{mu} \tab \eqn{n p}{n p} \cr
-   \code{"dispersion"} \tab \eqn{\phi}{phi} \tab \eqn{s}{s} \cr
-   \code{"zero"} \tab \eqn{\pi}{pi} \tab \eqn{n p}{n p} \cr
+   \code{"response"} \tab mean of the response, \eqn{(1-\pi)E(C)}{(1 - pi) E(C)} \tab \eqn{n p}{n p} \cr
+   \code{"mean"} \tab \eqn{E(C)}{E(C)} \tab \eqn{n p}{n p} \cr
+   \code{"mu"}, \code{"nominal"} \tab parameter \eqn{\mu}{mu} \tab \eqn{n p}{n p} \cr
    \code{"link"} \tab \eqn{\log\mu}{log mu} \tab \eqn{g(p)}{g(p)} \cr
+   \code{"prob"} \tab error \tab \eqn{p}{p} \cr
+   \code{"dispersion"} \tab \eqn{\phi}{phi} \tab \eqn{s}{s} \cr
+   \code{"shape"} \tab \eqn{\beta}{beta} \tab \eqn{r}{r} \cr
+   \code{"zero"} \tab \eqn{\pi}{pi} \tab error \cr
 }
 
 
-With \code{newdata}, the values differ as follows.
+For new data:
 \itemize{
-\item For \code{"qpdreg"} objects every \code{type} except \code{"link"} returns the
-probability \eqn{p}{p}, \strong{not} a count: multiply by the number of
-trials to obtain the mean.
-\item For \code{"lkdreg"} objects, \code{"link"} returns \eqn{\log\mu}{log mu};
-\code{"mean"} and \code{"nominal"} return \eqn{\mu}{mu}; \code{"zero"} returns
-\eqn{\pi}{pi} and \code{"response"}, \code{"prob"} and \code{"dispersion"} return
-\eqn{(1-\pi)\mu}{(1 - pi) mu} for zero-inflated fits. For other fits
-every \code{type} except \code{"link"} returns \eqn{\mu}{mu}. The dispersion is
-not predicted for new data.
-\item Offsets are not applied, but the variables of \code{\link[stats:offset]{stats::offset()}}
-terms must be in \code{newdata}.
-\item Factors in \code{newdata} need the same levels, in the same order, as in
-the fitted data.
+\item Each submodel is evaluated with its own formula and with the factor
+levels, contrasts and data-dependent bases of the fit, so \code{newdata} needs
+only the variables of the submodels that \code{type} uses. A factor may have
+only some of the levels, in any order; a new level is an error. Rows with
+missing values give \code{NA}.
+\item \code{\link[stats:offset]{stats::offset()}} terms of the formula are evaluated in \code{newdata}. The
+values given to the argument \code{offset} of the fit are not known for new
+rows: supply them in \code{offset}, otherwise the types that depend on the mean
+submodel give an error.
+\item For \code{\link[=qpdreg]{qpdreg()}} models, \code{"response"}, \code{"mean"}, \code{"mu"}, \code{"nominal"}, and
+\code{"dispersion"} with the links \code{"softmin"} and \code{"poly"}, depend on the
+number of trials. It is \code{size} or, by default, successes plus failures of
+the response in \code{newdata}; an error is given when neither is available.
+\item For \code{\link[=lkdreg]{lkdreg()}} models with \code{regime = "full"}, rows with
+\eqn{\phi(1 - \beta) < 1}{phi (1 - beta) < 1} have no distribution:
+\code{"response"} and \code{"mean"} are \code{NA}, with a warning.
 }
-For observations of a truncated model, \eqn{\mu}{mu} is not the mean of the
-response (see \code{\link[=lkdreg]{lkdreg()}}).
 }
 
 \section{Residuals}{
@@ -145,25 +168,24 @@ response (see \code{\link[=lkdreg]{lkdreg()}}).
 \describe{
 \item{\code{"response"}}{\eqn{y_i - \hat y_i}{y_i - yhat_i}, with
 \eqn{\hat y_i}{yhat_i} the fitted value.}
-\item{\code{"pearson"}}{for \code{\link[=lkdreg]{lkdreg()}},
-\eqn{(y_i - \hat y_i)/\sqrt{\phi_i\mu_i}}{(y_i - yhat_i)/sqrt(phi_i mu_i)},
-a variance that does not account for zero inflation or truncation; for
-\code{\link[=qpdreg]{qpdreg()}}, \eqn{(y_i - n_i p_i)/\sqrt{n_i p_i q_i}}{(y_i - n_i p_i)/sqrt(n_i p_i q_i)},
-the binomial variance, for every family. The variance is bounded below
-by 1e-12.}
+\item{\code{"pearson"}}{\eqn{(y_i - \hat y_i)/\sqrt{v_i}}{(y_i - yhat_i)/sqrt(v_i)},
+with \eqn{v_i}{v_i} the variance of the fitted distribution, bounded below
+by 1e-12. For \code{\link[=lkdreg]{lkdreg()}},
+\eqn{v = (1 - \pi)\{V(C) + \pi E(C)^2\}}{v = (1 - pi) (V(C) + pi E(C)^2)},
+where \eqn{V(C)}{V(C)} is \eqn{\phi\mu}{phi mu}, or the variance of the
+truncated distribution, summed over its support. For \code{\link[=qpdreg]{qpdreg()}},
+\eqn{v}{v} is \eqn{n p q}{n p q} for binomial,
+\eqn{n p q\{1 + (n - 1) r/(1 + r)\}}{n p q (1 + (n - 1) r/(1 + r))} for
+beta-binomial, and the sum over \eqn{0, \ldots, n}{0, ..., n} for QBD-II
+and QPD-II.}
 \item{\code{"quantile"}}{randomized quantile residuals (Dunn and Smyth, 1996),
 \eqn{\Phi^{-1}(u_i)}{qnorm(u_i)} with \eqn{u_i}{u_i} uniform on
 \eqn{(F_i(y_i - 1), F_i(y_i))}{(F_i(y_i - 1), F_i(y_i))} and limited to
 \eqn{[10^{-12}, 1 - 10^{-12}]}{[1e-12, 1 - 1e-12]}, where
-\eqn{F_i}{F_i} is the fitted distribution function. A row of
-\code{\link[=qpdreg]{qpdreg()}} without trials gets a standard normal draw.}
+\eqn{F_i}{F_i} is the distribution function of the fitted distribution of
+the observation, truncated where the likelihood is. A row of \code{\link[=qpdreg]{qpdreg()}}
+without trials gets a standard normal draw.}
 }
-For \code{\link[=lkdreg]{lkdreg()}}, \eqn{F_i}{F_i} is truncated only when
-\code{regime = "truncated"}. A fit with \code{regime = "auto"} whose likelihood is
-truncated (\eqn{\phi_i < \phi_{\min}}{phi_i < phi_min} or \code{t.cap} given)
-gets quantile residuals from the formula without truncation; fit with
-\code{regime = "truncated"}, which has the same likelihood, to obtain them from
-the fitted distribution.
 }
 
 \section{Standard errors}{
@@ -192,6 +214,7 @@ fit$convergence
 coef(fit)
 coef(fit, what = "dispersion")
 vcov(fit)
+sqrt(diag(vcov(fit, type = "sandwich")))
 confint(fit)
 logLik(fit)
 AIC(fit)
@@ -204,4 +227,7 @@ head(residuals(fit, type = "pearson"))
 Dunn, P. K. and Smyth, G. K. (1996). Randomized quantile residuals.
 \emph{Journal of Computational and Graphical Statistics}, 5(3), 236-244.
 \doi{10.1080/10618600.1996.10474708}
+
+White, H. (1982). Maximum likelihood estimation of misspecified models.
+\emph{Econometrica}, 50(1), 1-25. \doi{10.2307/1912526}
 }

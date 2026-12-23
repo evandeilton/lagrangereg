@@ -16,7 +16,7 @@ test_that("qpdreg recovers underdispersed QBD-II parameters and beats Binomial/B
   expect_lt(f_qbd$AIC, f_bb$AIC - 5)
   expect_equal(unname(coef(f_qbd, "mean")), c(0.1, 0.4), tolerance = 0.12)
 
-  # Theorem 5 interior chi2_1 LRT
+  # s = 0 is interior: chi-square with 1 df
   lrt <- lrtest(f_bin, f_qbd)
   expect_lt(lrt$p.value, 1e-4)
 

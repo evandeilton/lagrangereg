@@ -10,15 +10,17 @@ lrtest(object, ...)
 \method{lrtest}{lagrangereg}(object, ...)
 }
 \arguments{
-\item{object}{The null (smaller) model, of class \code{"lagrangereg"}.}
+\item{object}{A fitted model of class \code{"lagrangereg"}.}
 
-\item{...}{The alternative (larger) model, of class \code{"lagrangereg"}.}
+\item{...}{The second fitted model, of class \code{"lagrangereg"}.}
 }
 \value{
 A list of class \code{"lrtest.lagrangereg"} with components
 \code{null.family}, \code{alt.family}, \code{logLik.null}, \code{logLik.alt}, \code{statistic},
-\code{df}, \code{p.value} and \code{null.distribution} (a description of the reference
-distribution). Its print method returns the object invisibly.
+\code{df}, \code{p.value} (\code{NA} when no reference distribution applies),
+\code{null.distribution} (the reference distribution used) and \code{note} (the null
+value on the boundary or the reason for \code{NA}; empty in regular cases). Its
+print method returns the object invisibly.
 }
 \description{
 Compares a null model with a larger alternative model by twice the
@@ -26,31 +28,61 @@ difference of their log-likelihoods.
 }
 \details{
 With log-likelihoods \eqn{\ell_0}{l0} and \eqn{\ell_1}{l1} and numbers of
-parameters \eqn{k_0}{k0} and \eqn{k_1}{k1}, the statistic is
+parameters \eqn{k_0 < k_1}{k0 < k1}, the statistic is
 \eqn{\Lambda = \max\{0, 2(\ell_1 - \ell_0)\}}{LR = max(0, 2 (l1 - l0))} on
-\eqn{d = k_1 - k_0}{d = k1 - k0} degrees of freedom. The reference
-distribution depends on the two families (Self and Liang, 1987):\tabular{lll}{
-   null, alternative \tab \eqn{d}{d} \tab p-value \cr
-   Binomial, BetaBinomial \tab 1 \tab \eqn{P(\chi^2_1 > \Lambda)/2}{P(chi2_1 > LR)/2}, and 1 if \eqn{\Lambda = 0}{LR = 0} \cr
-   GPD, LKD \tab 1 \tab the same \cr
-   Poisson, LKD \tab 2 \tab \eqn{\{P(\chi^2_1 > \Lambda) + P(\chi^2_2 > \Lambda)\}/2}{(P(chi2_1 > LR) + P(chi2_2 > LR))/2} \cr
-   any other \tab  \tab \eqn{P(\chi^2_{\max(1, d)} > \Lambda)}{P(chi2_max(1,d) > LR)} \cr
+\eqn{d = k_1 - k_0}{d = k1 - k0} degrees of freedom.
+\subsection{Conditions}{
+
+The two models can be given in any order; the one with fewer parameters is the
+null model. An error is given when the responses differ, when the numbers of
+parameters are equal, or when the models are not nested: by family, by the
+column spaces of the submodels, or by link, \code{regime} and \code{t.cap}. A warning is
+given when the larger model has a log-likelihood more than 1e-6 below that of
+the smaller one, or when a fit did not converge: then at least one fit is not
+at its maximum.
+}
+
+\subsection{Reference distribution}{
+
+Each difference between the two models is of one kind.\tabular{ll}{
+   difference \tab kind \cr
+   covariates added to a submodel that both models have \tab regular \cr
+   Poisson, GPD (\code{regime} \code{"auto"} or \code{"truncated"}) \tab regular \cr
+   Poisson, GPD (\code{regime = "full"}), constant dispersion \tab boundary, \eqn{\phi = 1}{phi = 1} \cr
+   Poisson, NB1, constant dispersion \tab boundary, \eqn{\phi = 1}{phi = 1} \cr
+   NB1, LKD (\code{regime} \code{"auto"} or \code{"truncated"}) \tab regular \cr
+   NB1, LKD (\code{regime = "full"}) \tab unknown, wall of the domain \cr
+   Poisson or GPD, LKD \tab unknown, \eqn{\beta = 0}{beta = 0} is a fold where the score of \eqn{\beta}{beta} is zero \cr
+   zero inflation, constant \tab boundary, \eqn{\pi = 0}{pi = 0} \cr
+   zero inflation with covariates \tab unknown \cr
+   Binomial, BetaBinomial \tab boundary, \eqn{r = 0}{r = 0} \cr
+   Binomial, QBD2; BetaBinomial, QPD2 \tab regular; with \code{link.s = "log"}, boundary for constant \eqn{s}{s} \cr
+   Binomial or QBD2, QPD2 \tab regular; unknown when the information of \eqn{(s, r)}{(s, r)} is singular at \eqn{r = 0}{r = 0}; boundary with \code{link.r = "log"} \cr
 }
 
 
-The function does not check that the models are nested, that they are fitted
-to the same data or that the first one is the smaller. It uses only the
-families, the log-likelihoods and the numbers of parameters. The rows of the
-table are selected by the family names, whatever the formulas.
+The information of \eqn{(s, r)}{(s, r)} is singular at \eqn{r = 0}{r = 0} when
+the coefficients of \eqn{s}{s} can change every \eqn{s_i}{s_i} by the same
+amount: with \code{link.s = "identity"} and a constant in \code{formula.s}, and with the
+other links when the factor that multiplies the predictor is constant.
+Where the table gives a boundary at \eqn{\phi = 1}{phi = 1} or
+\eqn{s = 0}{s = 0}, a dispersion submodel with covariates is unknown.
 
-The last row applies the usual \eqn{\chi^2}{chi-square} distribution, whose
-conditions do not hold for every pair. A null value on the boundary of the
-parameter space occurs, for example, for Poisson against NB1, for Poisson
-against GPD with \code{regime = "full"} and in tests of zero inflation. In QPD-II
-with \code{link.s = "identity"}, the information of \eqn{(s, r)}{(s, r)} is
-singular at \eqn{r = 0}{r = 0}, which concerns Binomial and QBD-II against
-QPD-II. Interpret these p-values with care, and check the
-\code{convergence} code of both fits: the asymptotic theory assumes maxima.
+The p-value is
+\itemize{
+\item \eqn{P(\chi^2_d > \Lambda)}{P(chi2_d > LR)} when every difference is
+regular;
+\item \eqn{P(\chi^2_1 > \Lambda)/2}{P(chi2_1 > LR)/2}, and 1 for
+\eqn{\Lambda = 0}{LR = 0} (below 1e-6), when the only difference is one
+boundary parameter: the mixture
+\eqn{0.5\chi^2_0 + 0.5\chi^2_1}{0.5 chi2_0 + 0.5 chi2_1} of Self and Liang
+(1987, Case 5);
+\item \code{NA} in all other cases, with the reason in \code{note}: an unknown
+difference, a boundary parameter tested together with other parameters, or
+a null fit with \code{convergence} code 4 to 7, which is not an interior
+maximum.
+}
+}
 }
 \examples{
 set.seed(1)
@@ -59,6 +91,7 @@ pois <- lkdreg(y ~ 1, family = "Poisson")
 gpd <- lkdreg(y ~ 1, family = "GPD")
 c(Poisson = pois$convergence, GPD = gpd$convergence)
 lrtest(pois, gpd)
+lrtest(pois, lkdreg(y ~ 1, family = "NB1"))
 
 # Rabbit fetus data (Paul, 1982): binomial against beta-binomial
 if (requireNamespace("aod", quietly = TRUE)) {

@@ -36,7 +36,7 @@ With the ordered residuals \eqn{r_{(i)}}{r_(i)} of
 \eqn{r_{(i)} - z_i}{r_(i) - z_i} against \eqn{z_i}{z_i}, with a dashed line
 at zero. A model that describes the data gives points scattered around that
 line. No pointwise bands are drawn. See \link{lagrangereg-methods} for the
-residuals, including truncated \code{\link[=lkdreg]{lkdreg()}} fits.
+residuals.
 }
 \examples{
 set.seed(1)

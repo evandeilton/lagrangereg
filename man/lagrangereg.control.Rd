@@ -25,9 +25,11 @@ decrement, is below \code{10 * reltol}.}
 \code{1e-8}). Such a direction counts as flat when its score, in units of the
 square root of the information, is below \code{100 * gradtol}.}
 
-\item{vcov.type}{Information used for the covariance matrix: \code{"observed"}
-(default) or \code{"expected"}, which applies to \code{\link[=qpdreg]{qpdreg()}} only. The value
-\code{"sandwich"} is accepted and gives the observed information matrix.}
+\item{vcov.type}{Type of the covariance matrix of the estimates: \code{"observed"}
+(default), the inverse of the observed information; \code{"expected"}, the
+inverse of the expected information, for \code{\link[=qpdreg]{qpdreg()}} only (an error in
+\code{\link[=lkdreg]{lkdreg()}}); or \code{"sandwich"}, the robust estimator described in
+\link{lagrangereg-methods}.}
 
 \item{n.threads}{Not used: the computations run in one thread. The argument is
 accepted and ignored.}

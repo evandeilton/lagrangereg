@@ -7,28 +7,42 @@
 \usage{
 scoring.rules(object, newdata = NULL, y.new = NULL, ...)
 
-\method{scoring.rules}{lagrangereg}(object, newdata = NULL, y.new = NULL, ...)
+\method{scoring.rules}{lagrangereg}(
+  object,
+  newdata = NULL,
+  y.new = NULL,
+  offset = NULL,
+  size = NULL,
+  ...
+)
 }
 \arguments{
 \item{object}{Fitted model of class \code{"lagrangereg"}.}
 
-\item{newdata, y.new}{Not used.}
+\item{newdata}{Optional data frame of new observations.}
 
-\item{...}{Not used.}
+\item{y.new}{Observed counts of the rows of \code{newdata}. For \code{\link[=qpdreg]{qpdreg()}} models,
+the successes or a two-column matrix of successes and failures. Needed when
+the variables of the response are not in \code{newdata}.}
+
+\item{...}{Arguments of the method, such as \code{offset} and \code{size}.}
+
+\item{offset, size}{Offset and number of trials for \code{newdata}, as in
+\link[=predict.lagrangereg]{predict()}.}
 }
 \value{
 A list with one-column matrices of scores per observation and their
 means: \code{log.score}, \code{rps}, \code{mean.log.score} and \code{mean.rps}, and \code{brier}
 and \code{mean.brier} for \code{\link[=qpdreg]{qpdreg()}} or \code{dss} and \code{mean.dss} for \code{\link[=lkdreg]{lkdreg()}}.
-Rows of a \code{\link[=qpdreg]{qpdreg()}} fit without trials are omitted.
+Rows of \code{\link[=qpdreg]{qpdreg()}} models without trials are omitted.
 }
 \description{
-Scores of the fitted predictive distributions at the observed counts
-(Gneiting and Raftery, 2007; Czado, Gneiting and Held, 2009), negatively
+Scores of the fitted predictive distributions at the counts of the fit or of
+new data (Gneiting and Raftery, 2007; Czado, Gneiting and Held, 2009), negatively
 oriented: smaller values are better.
 }
 \details{
-With \eqn{P_i}{P_i} the fitted mass function, \eqn{F_i}{F_i} its
+With \eqn{P_i}{P_i} the fitted mass function, truncated where the likelihood is, \eqn{F_i}{F_i} its
 distribution function and \eqn{y_i}{y_i} the count:
 \describe{
 \item{logarithmic score}{\eqn{-\log P_i(y_i)}{-log P_i(y_i)}.}
@@ -42,21 +56,17 @@ larger of \eqn{y_i + 15}{y_i + 15} and the mean plus 8 standard
 deviations.}
 \item{Brier (quadratic) score, bounded counts only}{\eqn{\sum_{k=0}^{n_i} \{P_i(k) - I(y_i = k)\}^2}{sum_{k=0}^{n_i} (P_i(k) - I(y_i = k))^2}.}
 \item{Dawid-Sebastiani score, unbounded counts only}{\eqn{\log \sigma_i^2 + (y_i - m_i)^2/\sigma_i^2}{log sigma_i^2 + (y_i - m_i)^2 / sigma_i^2},
-with \eqn{m_i = (1 - \pi_i)\mu_i^*}{m_i = (1 - pi_i) mu*_i} and
-\eqn{\sigma_i^2 = (1 - \pi_i)(v_i^* + \pi_i \mu_i^{*2})}{sigma_i^2 = (1 - pi_i) (v*_i + pi_i mu*_i^2)},
-where \eqn{\mu_i^*}{mu*_i} and \eqn{v_i^*}{v*_i} are
-\eqn{\mu_i}{mu_i} and \eqn{\phi_i\mu_i}{phi_i mu_i}, or the mean and
-variance of the truncated distribution when \code{regime = "truncated"}.}
+with \eqn{m_i}{m_i} and \eqn{\sigma_i^2}{sigma_i^2} the mean and variance
+of the fitted distribution, with truncation and zero inflation (see
+\link{lagrangereg-methods}).}
 }
-The scores are computed on the data of the fit: \code{newdata} and \code{y.new} are
-not used.
+On the data of the fit, the logarithmic scores add up to \code{-logLik(object)}.
 
-For \code{\link[=lkdreg]{lkdreg()}}, the distribution is truncated only when
-\code{regime = "truncated"}. For a fit with \code{regime = "auto"} whose likelihood is
-truncated (\eqn{\phi_i < \phi_{\min}}{phi_i < phi_min} or \code{t.cap} given) the
-scores use the formula without truncation, and the logarithmic scores do not
-add up to \code{-logLik(object)}; fit with \code{regime = "truncated"}, which has the
-same likelihood.
+With \code{newdata}, the distributions are those of \link[=predict.lagrangereg]{predict()}
+for the new rows and the scores are evaluated at \code{y.new} or, by default, at the
+response of the model formula in \code{newdata}. Rows with missing values, or with
+parameters for which the distribution is undefined, have score \code{NA}, and so
+have the means.
 }
 \examples{
 set.seed(1)
@@ -65,6 +75,8 @@ fit <- lkdreg(y ~ 1, family = "GPD")
 fit$convergence
 sc <- scoring.rules(fit)
 c(log = sc$mean.log.score, rps = sc$mean.rps, dss = sc$mean.dss)
+new <- data.frame(y = rnbinom(50, mu = 3, size = 2))
+scoring.rules(fit, newdata = new)$mean.log.score
 
 # Inappropriate hospital days (Gange et al., 1996)
 if (requireNamespace("gamlss.data", quietly = TRUE)) {

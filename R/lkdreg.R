@@ -43,9 +43,10 @@
 #' truncated distribution **\eqn{\mu}{mu} is not the mean and
 #' \eqn{\phi\mu}{phi mu} is not the variance**; the difference is small when
 #' \eqn{x_{\max}}{xmax} is far in the upper tail and can be large for small
-#' \eqn{\mu}{mu} or \eqn{\phi}{phi}. The components `mu` and `fitted.values`
-#' and the predictions of the fit are built from \eqn{\mu_i}{mu_i}, not from
-#' the mean of the truncated distribution.
+#' \eqn{\mu}{mu} or \eqn{\phi}{phi}. The component `mu` is the parameter
+#' \eqn{\mu_i}{mu_i}; `fitted.values` and the predictions of the response are
+#' means of the fitted distribution, summed over the support where it is
+#' truncated.
 #'
 #' ## Families and submodels
 #' The linear predictors are, with covariate vectors \eqn{x_i}{x_i},
@@ -89,8 +90,8 @@
 #'   \item{`"truncated"`}{Every observation of `"GPD"` and `"LKD"` is evaluated
 #'     with the truncated form, which coincides with the non-truncated one when
 #'     \eqn{\phi_i \ge \phi_{\min}}{phi_i >= phi_min} and `t.cap` is `NULL`.
-#'     The likelihood is therefore that of `"auto"`; [residuals()],
-#'     [scoring.rules()] and [wormplot()] differ, see those pages.}
+#'     The likelihood and the fitted distributions are therefore those of
+#'     `"auto"`.}
 #' }
 #' For `"Poisson"` and `"NB1"` the support is truncated only when `t.cap` is
 #' given and `regime` is not `"full"`. Unless `regime = "full"`, counts larger
@@ -165,14 +166,17 @@
 #'   have length zero.}
 #' \item{par}{all estimates in one vector, with names prefixed `phi:`,
 #'   `shape:` and `zi:`.}
-#' \item{vcov}{covariance matrix from the inverse observed information, with
-#'   `NA` where the Wald standard error is undefined.}
+#' \item{vcov}{covariance matrix of the type `vcov.type` of
+#'   [lagrangereg.control()], with `NA` where the Wald standard error is undefined.}
 #' \item{hessian}{observed Hessian of the log-likelihood at `par`.}
 #' \item{cond.hess}{2-norm condition number of the negative Hessian.}
-#' \item{fitted.values}{\eqn{(1 - \pi_i)\mu_i}{(1 - pi_i) mu_i}. This is the
-#'   mean of the response only for observations that are not truncated.}
+#' \item{fitted.values}{fitted means of the response:
+#'   \eqn{(1 - \pi_i)\mu_i}{(1 - pi_i) mu_i}, with the mean of the truncated
+#'   distribution in place of \eqn{\mu_i}{mu_i} for truncated observations.}
 #' \item{mu, phi, pi}{numeric vectors of fitted
 #'   \eqn{\mu_i}{mu_i}, \eqn{\phi_i}{phi_i} and \eqn{\pi_i}{pi_i}.}
+#' \item{truncated}{logical vector, `TRUE` for observations whose fitted
+#'   distribution has a finite support.}
 #' \item{beta}{fitted shape: a scalar for `"LKD"`, a vector for `"NB1"`, 0
 #'   otherwise.}
 #' \item{linear.predictors}{\eqn{\log \mu_i}{log mu_i}, including the offset.}
@@ -188,6 +192,8 @@
 #' \item{y, X, Z.phi, V.zi, offset}{response, design matrices and offset.}
 #' \item{terms, formula, formula.phi, formula.zi, model}{terms, formulas and
 #'   model frame.}
+#' \item{design}{list with the terms, factor levels and contrasts of the
+#'   submodels, used for new data.}
 #' \item{control}{the control list used.}
 #'
 #' @references
@@ -230,8 +236,7 @@
 #' fit <- lkdreg(y ~ 1, family = "GPD", regime = "truncated")
 #' c(mu = fit$mu[1], phi = fit$phi[1], logLik = fit$logLik,
 #'   code = fit$convergence)
-#' p <- lagrangedist::dlkd(0:100, fit$mu[1], fit$phi[1], truncate = TRUE)
-#' c(model.mean = sum(0:100 * p), sample.mean = mean(y))
+#' c(model.mean = fitted(fit)[1], sample.mean = mean(y))
 #'
 #' # Physician office visits of persons aged 66 and over in the US National
 #' # Medical Expenditure Survey of 1987-1988 (Deb and Trivedi, 1997)
@@ -292,6 +297,9 @@ lkdreg <- function(formula,
   family <- match.arg(family)
   regime <- match.arg(regime)
   control <- merge_control(control, list(...))
+  if (control$vcov.type == "expected") {
+    stop("vcov.type = \"expected\" is available for qpdreg() only.", call. = FALSE)
+  }
 
   if (missing(data)) data <- environment(formula)
   mf_call <- match.call(expand.dots = FALSE)
@@ -309,11 +317,13 @@ lkdreg <- function(formula,
   if (is.null(off)) off <- rep(0.0, n) else off <- as.double(off)
 
   data_sub <- if (is.data.frame(data)) data[rownames(mf), , drop = FALSE] else mf
-  Z_phi <- model.matrix(formula.phi, data = data_sub)
+  des_phi <- submodel_design(formula.phi, data_sub)
+  Z_phi <- des_phi$matrix
   pphi <- ncol(Z_phi)
 
   has_zi <- !is.null(formula.zi)
-  V_zi <- if (has_zi) model.matrix(formula.zi, data = data_sub) else matrix(0.0, nrow = n, ncol = 0L)
+  des_zi <- if (has_zi) submodel_design(formula.zi, data_sub)
+  V_zi <- if (has_zi) des_zi$matrix else matrix(0.0, nrow = n, ncol = 0L)
   pv <- ncol(V_zi)
 
   tc <- if (is.null(t.cap)) -1L else as.integer(t.cap)
@@ -539,22 +549,13 @@ lkdreg <- function(formula,
 
   eta_mu <- as.vector(X %*% gamma_hat + off)
   mu_hat <- exp(eta_mu)
-  if (family == "Poisson") {
-    phi_vec <- rep(1.0, n)
-    beta_hat <- 0.0
-  } else if (family == "GPD") {
-    phi_vec <- exp(as.vector(Z_phi %*% delta_hat))
-    beta_hat <- 0.0
-  } else if (family == "NB1") {
-    phi_vec <- 1.0 + exp(as.vector(Z_phi %*% delta_hat))
-    beta_hat <- 1.0 - 1.0 / phi_vec
-  } else {
-    phi_vec <- exp(as.vector(Z_phi %*% delta_hat))
-    beta_hat <- plogis(unname(shape_hat[1L]))
-  }
+  eta_phi <- if (family != "Poisson") as.vector(Z_phi %*% delta_hat)
+  disp <- count_dispersion(family, eta_phi, unname(shape_hat), n)
+  phi_vec <- disp$phi
+  beta_hat <- disp$beta
 
-  # Exact response mean (accounting for zero-inflation and truncation)
-  fitted_resp <- (1 - pi_vec) * mu_hat
+  # Mean of the response under the fitted distribution, with truncation and zero inflation
+  law <- count_moments(family, regime, t.cap, mu_hat, phi_vec, beta_hat, pi_vec)
 
   par_names <- c(colnames(X),
                  if (length(delta_hat)) paste0("phi:", names(delta_hat)),
@@ -564,13 +565,12 @@ lkdreg <- function(formula,
   hess <- fit$hess
   rownames(hess) <- colnames(hess) <- par_names
   wald <- wald_info(fit)
-  vcov_mat <- wald_vcov(-hess, wald)
   warn_not_converged(fit)
 
   ll <- as.double(fit$ll)
   k <- length(par_hat)
 
-  structure(list(
+  out <- structure(list(
     call = cl,
     family = family,
     model.type = "count",
@@ -579,14 +579,15 @@ lkdreg <- function(formula,
     zero.inflated = has_zi,
     coefficients = list(mean = gamma_hat, dispersion = delta_hat, shape = shape_hat, zero = alpha_hat),
     par = par_hat,
-    vcov = vcov_mat,
+    vcov = NULL,
     hessian = hess,
     cond.hess = fit$cond.hess,
-    fitted.values = fitted_resp,
+    fitted.values = law$mean,
     mu = mu_hat,
     phi = phi_vec,
     beta = beta_hat,
     pi = pi_vec,
+    truncated = !is.na(law$last),
     linear.predictors = eta_mu,
     logLik = ll,
     df = k,
@@ -603,10 +604,14 @@ lkdreg <- function(formula,
     V.zi = V_zi,
     offset = off,
     terms = terms(mf),
+    design = list(mean = design_info(X, terms(mf), mf)$info, dispersion = des_phi$info,
+                  zero = des_zi$info),
     formula = formula,
     formula.phi = formula.phi,
     formula.zi = formula.zi,
     model = mf,
     control = control
   ), class = c("lkdreg", "lagrangereg"))
+  out$vcov <- covariance(out, control$vcov.type)
+  out
 }

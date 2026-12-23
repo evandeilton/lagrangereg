@@ -85,7 +85,7 @@ inline bool use_small_tail(LinkEval& le, int& y, int n) noexcept {
   return y == 0;
 }
 
-// Multiplicative log-sum-exp stabilized soft-min m_tau(p) and exact derivatives (Theorem 4)
+// Multiplicative log-sum-exp stabilized soft-min m_tau(p) and its derivatives
 struct SoftMinEval {
   double m;
   double dm;   // dm / dp
@@ -102,7 +102,7 @@ inline SoftMinEval eval_softmin(double p, double tau) noexcept {
     out.d2m = -2.0;
     return out;
   }
-  // Multiplicative log-sum-exp stabilization (Gate G1 Sec. 3.2):
+  // min(p, q) is factored out, so p^(-tau) does not overflow
   const double lp = std::log(p);
   const double lq = std::log(q);
   const double diff = std::abs(lq - lp);
@@ -120,7 +120,7 @@ inline SoftMinEval eval_softmin(double p, double tau) noexcept {
   }
   const double wq = 1.0 - wp;
 
-  // Theorem 4 exact 1st & 2nd derivatives of m_tau(p):
+  // First and second derivatives of m_tau(p):
   //   dm/dp = m * (wp / p - wq / q)
   //   d(wp)/dp = -tau * wp * wq / (p * q)
   const double g = wp / p - wq / q;
@@ -147,7 +147,7 @@ struct QPD2EvalPack {
   double nu;        // total wall multiplier of the log-barrier
 };
 
-// Only identity dispersion links can reach the walls of the admissible polytope (Theorem 2)
+// Only identity dispersion links can reach the walls of the admissible polytope
 inline bool qpd2_has_walls(int model_code, int link_s_code, int link_r_code) noexcept {
   return (model_code == 1 && link_s_code == 2) ||
          (model_code == 3 && (link_s_code == 2 || link_r_code == 0));
@@ -328,7 +328,7 @@ QPD2EvalPack eval_qpd2_model(const arma::vec& par,
       }
 
       if (order >= 2) {
-        // 2nd derivatives wrt (eta1, eta2, eta_r) via exact chain rule (Theorem 4 & 5):
+        // 2nd derivatives wrt (eta1, eta2, eta_r) by the chain rule
         const double d2l_dp2_tot = d.dpp + 2.0 * d.dps * ds_dp + d.dss * ds_dp * ds_dp + d.ds * d2s_dp2;
         const double h11 = d2l_dp2_tot * le.dp * le.dp + dl_dp_tot * le.d2p;
 
@@ -406,7 +406,7 @@ QPD2EvalPack eval_qpd2_model(const arma::vec& par,
 }
 
 // Null directions of the expected information of QPD-II among the parameters not in `dropped`.
-// At r = 0 the score of r is half the score of s (Theorem 5(d)), and P(y | p, s, r) equals
+// At r = 0 the score of r is half the score of s, and P(y | p, s, r) equals
 // P(y | p, s + r, -r), so the observed information can be regular while the expected one is not.
 arma::mat qpd2_null_directions(const arma::mat& fisher, const arma::uvec& dropped) {
   const arma::uvec keep = arma::find(dropped == 0);
@@ -430,9 +430,75 @@ arma::mat qpd2_null_directions(const arma::mat& fisher, const arma::uvec& droppe
   return out;
 }
 
+// p x m matrix whose column i is the score of observation i; zero for rows without trials
+arma::mat qpd2_score_matrix(const arma::vec& par,
+                            const arma::ivec& y,
+                            const arma::ivec& size,
+                            const arma::mat& X,
+                            const arma::mat& Z_s,
+                            const arma::vec& offset,
+                            int model_code,
+                            int link_code,
+                            int link_s_code,
+                            int link_r_code,
+                            double tau) {
+  const arma::uword m = y.n_elem, px = X.n_cols, ps = Z_s.n_cols, npar = par.n_elem;
+  arma::mat Delta(npar, m, arma::fill::zeros);
+  arma::vec beta = par.subvec(0, px - 1);
+  arma::vec eta1 = X * beta + offset;
+  arma::vec eta2(m, arma::fill::zeros);
+  double eta_r = 0.0;
+  if (!qpd2_dispersion_predictors(par, Z_s, px, model_code, link_s_code, link_r_code, eta2, eta_r)) {
+    stop("The model cannot be evaluated at the supplied parameters.");
+  }
+
+  for (arma::uword i = 0; i < m; ++i) {
+    int yi = y[i];
+    const int ni = size[i];
+    if (ni == 0) continue;
+    const double dn = static_cast<double>(ni);
+    LinkEval le = eval_mean_link(eta1[i], link_code);
+    if (!use_small_tail(le, yi, ni)) stop("The model cannot be evaluated at the supplied parameters.");
+    const double pi = le.p;
+
+    double si = 0.0, ri = 0.0, ds_dp = 0.0, ds_de2 = 0.0, dr_der = 0.0;
+    if (model_code == 1 || model_code == 3) {
+      if (link_s_code == 0 || link_s_code == 1) {
+        SoftMinEval sm = eval_softmin(pi, (link_s_code == 1) ? 1.0 : tau);
+        const double es = std::exp(eta2[i]);
+        si = (sm.m / dn) * (es - 1.0);
+        ds_dp = (sm.dm / dn) * (es - 1.0);
+        ds_de2 = (sm.m / dn) * es;
+      } else if (link_s_code == 2) {
+        si = eta2[i]; ds_de2 = 1.0;
+      } else {
+        si = std::exp(eta2[i]); ds_de2 = si;
+      }
+    }
+    if (model_code == 2) { ri = std::exp(eta_r); dr_der = ri; }
+    else if (model_code == 3) {
+      if (link_r_code == 0) { ri = eta_r; dr_der = 1.0; }
+      else { ri = std::exp(eta_r); dr_der = ri; }
+    }
+
+    QPD2Deriv d = qpd2_deriv_scalar(yi, ni, pi, si, ri, 1, false);
+    const double g1 = (d.dp + d.ds * ds_dp) * le.dp;
+    Delta.submat(0, i, px - 1, i) = g1 * X.row(i).t();
+    if (model_code == 1) {
+      Delta.submat(px, i, px + ps - 1, i) = (d.ds * ds_de2) * Z_s.row(i).t();
+    } else if (model_code == 2) {
+      Delta(px, i) = d.dr * dr_der;
+    } else if (model_code == 3) {
+      Delta.submat(px, i, px + ps - 1, i) = (d.ds * ds_de2) * Z_s.row(i).t();
+      Delta(px + ps, i) = d.dr * dr_der;
+    }
+  }
+  return Delta;
+}
+
 } // anonymous namespace
 
-// Native C++ Trust-Region Newton Solver for QBD-II / QPD-II
+// Fit of the QBD-II, QPD-II, beta-binomial and binomial models
 // [[Rcpp::export]]
 List qpd2_fit_cpp(const arma::vec& par_init,
                   const arma::ivec& y,
@@ -546,8 +612,7 @@ List qpd2_fit_cpp(const arma::vec& par_init,
   );
 }
 
-// Native C++ Local Influence (Cook 1986, Theorem 6) via arma::eig_sym
-// pert_type: 0 = case_weight
+// Case-weight local influence (Cook, 1986) for the bounded models
 // [[Rcpp::export]]
 List qpd2_local_influence_cpp(const arma::vec& par,
                               const arma::ivec& y,
@@ -562,61 +627,11 @@ List qpd2_local_influence_cpp(const arma::vec& par,
                               int link_r_code,
                               double tau) {
   const arma::uword m = y.n_elem;
-  const arma::uword px = X.n_cols;
-  const arma::uword ps = Z_s.n_cols;
   const arma::uword npar = par.n_elem;
 
-  // Build p x m perturbation matrix Delta (for case-weight perturbation, col i = U_i(theta_hat))
-  arma::mat Delta(npar, m, arma::fill::zeros);
-  arma::vec beta = par.subvec(0, px - 1);
-  arma::vec eta1 = X * beta + offset;
-  arma::vec eta2(m, arma::fill::zeros);
-  double eta_r = 0.0;
-  if (!qpd2_dispersion_predictors(par, Z_s, px, model_code, link_s_code, link_r_code, eta2, eta_r)) {
-    stop("The model cannot be evaluated at the supplied parameters.");
-  }
-
-  for (arma::uword i = 0; i < m; ++i) {
-    int yi = y[i];
-    const int ni = size[i];
-    if (ni == 0) continue;
-    const double dn = static_cast<double>(ni);
-    LinkEval le = eval_mean_link(eta1[i], link_code);
-    if (!use_small_tail(le, yi, ni)) stop("The model cannot be evaluated at the supplied parameters.");
-    const double pi = le.p;
-
-    double si = 0.0, ri = 0.0, ds_dp = 0.0, ds_de2 = 0.0, dr_der = 0.0;
-    if (model_code == 1 || model_code == 3) {
-      if (link_s_code == 0 || link_s_code == 1) {
-        SoftMinEval sm = eval_softmin(pi, (link_s_code == 1) ? 1.0 : tau);
-        const double es = std::exp(eta2[i]);
-        si = (sm.m / dn) * (es - 1.0);
-        ds_dp = (sm.dm / dn) * (es - 1.0);
-        ds_de2 = (sm.m / dn) * es;
-      } else if (link_s_code == 2) {
-        si = eta2[i]; ds_de2 = 1.0;
-      } else {
-        si = std::exp(eta2[i]); ds_de2 = si;
-      }
-    }
-    if (model_code == 2) { ri = std::exp(eta_r); dr_der = ri; }
-    else if (model_code == 3) {
-      if (link_r_code == 0) { ri = eta_r; dr_der = 1.0; }
-      else { ri = std::exp(eta_r); dr_der = ri; }
-    }
-
-    QPD2Deriv d = qpd2_deriv_scalar(yi, ni, pi, si, ri, 1, false);
-    const double g1 = (d.dp + d.ds * ds_dp) * le.dp;
-    Delta.submat(0, i, px - 1, i) = g1 * X.row(i).t();
-    if (model_code == 1) {
-      Delta.submat(px, i, px + ps - 1, i) = (d.ds * ds_de2) * Z_s.row(i).t();
-    } else if (model_code == 2) {
-      Delta(px, i) = d.dr * dr_der;
-    } else if (model_code == 3) {
-      Delta.submat(px, i, px + ps - 1, i) = (d.ds * ds_de2) * Z_s.row(i).t();
-      Delta(px + ps, i) = d.dr * dr_der;
-    }
-  }
+  // Case-weight perturbation: column i of Delta is the score of observation i
+  const arma::mat Delta = qpd2_score_matrix(par, y, size, X, Z_s, offset, model_code, link_code,
+                                            link_s_code, link_r_code, tau);
 
   // Efficient p x p eigendecomposition: B = 2 * (-H)^{-1/2} Delta Delta^T (-H)^{-1/2}
   arma::mat A = -0.5 * (hess + hess.t());
@@ -656,7 +671,24 @@ List qpd2_local_influence_cpp(const arma::vec& par,
   );
 }
 
-// Native C++ Proper Scoring Rules for QPD-II / QBD-II (Log-Score, Brier, RPS)
+// Observation scores (one row per observation) of the bounded models
+// [[Rcpp::export]]
+arma::mat qpd2_scores_cpp(const arma::vec& par,
+                          const arma::ivec& y,
+                          const arma::ivec& size,
+                          const arma::mat& X,
+                          const arma::mat& Z_s,
+                          const arma::vec& offset,
+                          int model_code,
+                          int link_code,
+                          int link_s_code,
+                          int link_r_code,
+                          double tau) {
+  return qpd2_score_matrix(par, y, size, X, Z_s, offset, model_code, link_code,
+                           link_s_code, link_r_code, tau).t();
+}
+
+// Logarithmic, Brier and ranked probability scores of the bounded models
 // [[Rcpp::export]]
 List qpd2_scoring_rules_cpp(const arma::ivec& y,
                             const arma::ivec& size,

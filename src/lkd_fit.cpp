@@ -19,7 +19,7 @@ const double kFarEta = 300.0;
 const double kFarPi = 1e5;  // steep inflation predictors occur when the zeros are separated
 const double kBoundTol = 1e-9;  // rounding allowance of a predictor on its bound
 
-// model: 0 = Poisson, 1 = GPD (beta = 0), 2 = NB1 (b = 0), 3 = LKD (orthogonal mu, phi, beta)
+// model: 0 = Poisson, 1 = GPD (beta = 0), 2 = NB1 (b = 0), 3 = LKD (mu, phi, beta)
 // regime: 0 = auto, 1 = full (non-truncated), 2 = truncated
 struct LKDData {
   const arma::ivec& y;
@@ -146,7 +146,7 @@ ltr::Eval eval_lkd(const arma::vec& par, const LKDData& D, int order, double mu_
       }
     }
     if (has_zi) {
-      // Observed-data mixture (Theorem 5) with log pi and log(1 - pi) in stable form
+      // Observed-data mixture with log pi and log(1 - pi) in stable form
       const double e = eta_pi[i];
       const double soft = std::log1p(std::exp(-std::abs(e)));
       const double lpi = std::min(e, 0.0) - soft, l1p = -std::max(e, 0.0) - soft;
@@ -469,7 +469,7 @@ arma::vec par_scale(const LKDData& D) {
   return s;
 }
 
-// Weighted logistic Newton-Raphson for ZILKD M-step (Theorem 5(b))
+// Newton-Raphson for the weighted logistic regression of the M-step
 arma::vec fit_weighted_logit_cpp(const arma::vec& z_post,
                                  const arma::mat& V,
                                  const arma::vec& alpha_init,
@@ -489,9 +489,51 @@ arma::vec fit_weighted_logit_cpp(const arma::vec& z_post,
   return alpha;
 }
 
+// n x p matrix of the observation scores in the coefficients
+arma::mat score_matrix(const arma::vec& par, const LKDData& D) {
+  arma::mat obs;
+  if (!eval_lkd(par, D, 1, 0.0, &obs).valid) stop("The model cannot be evaluated at the supplied parameters.");
+  arma::mat S = D.X.each_col() % obs.col(0);
+  if (D.has_phi()) S = arma::join_rows(S, D.Z.each_col() % obs.col(1));
+  if (D.has_beta()) S = arma::join_rows(S, obs.col(2));
+  if (D.V != nullptr) S = arma::join_rows(S, D.V->each_col() % obs.col(3));
+  return S;
+}
+
+// Distribution of one count without zero inflation: moments, normalizer and end of the support
+// (-1 when it is not truncated). The branches are those of the likelihood in eval_lkd().
+struct CountLaw {
+  bool valid = false;
+  int last = -1;
+  double mean = NA_REAL, var = NA_REAL, log_k = 0.0;
+};
+
+CountLaw count_law(double mu, double phi, double beta, bool truncate, int t_cap, bool large) {
+  CountLaw L;
+  if (!(mu > 0.0 && phi > 0.0 && beta < 1.0) || !std::isfinite(mu) || !std::isfinite(phi)) return L;
+  L.valid = true;
+  L.mean = mu;
+  L.var = phi * mu;
+  if (!truncate) return L;
+  const TruncEval t = (large || lkdlarge::is_large(mu, phi, beta))
+    ? lkdlarge::eval_trunc(0, mu, phi, beta, 0, t_cap) : eval_trunc_orth(0, mu, phi, beta, 0, t_cap);
+  L.valid = t.valid;
+  L.last = t.t_used;
+  L.mean = t.valid ? t.mu_t : NA_REAL;
+  L.var = t.valid ? t.var_t : NA_REAL;
+  L.log_k = t.log_Kt;
+  return L;
+}
+
+double count_logpmf(int y, double mu, double phi, double beta, const CountLaw& L) {
+  if (L.last >= 0 && y > L.last) return R_NegInf;
+  const double lp = (y > 1000) ? lkdlarge::derivs(y, mu, phi, beta, 0).ll : logpmf_orth(y, mu, phi, beta);
+  return lp - L.log_k;
+}
+
 } // anonymous namespace
 
-// Native C++ Orthogonal LKD / GPD / NB1 / Poisson Solver
+// Fit of the LKD, GPD, NB1 and Poisson models
 // [[Rcpp::export]]
 List lkd_fit_cpp(const arma::vec& par_init,
                  const arma::ivec& y,
@@ -515,7 +557,7 @@ List lkd_fit_cpp(const arma::vec& par_init,
   return lkd_result(f, scale, D);
 }
 
-// Native C++ ZILKD Solver: EM warm start (Theorem 5), then Newton on the observed-data likelihood
+// Fit of the zero-inflated models: EM iterations, then Newton on the observed-data likelihood
 // [[Rcpp::export]]
 List zilkd_fit_cpp(const arma::vec& count_par_init,
                    const arma::vec& alpha_init,
@@ -574,7 +616,7 @@ List zilkd_fit_cpp(const arma::vec& count_par_init,
   return out;
 }
 
-// Native C++ Local Influence (Cook 1986, Theorem 6) for LKD / GPD / NB1 / Poisson
+// Case-weight local influence (Cook, 1986) for the count models
 // [[Rcpp::export]]
 List lkd_local_influence_cpp(const arma::vec& par,
                              const arma::ivec& y,
@@ -591,11 +633,7 @@ List lkd_local_influence_cpp(const arma::vec& par,
   // Case-weight perturbation: column i of Delta is the score of observation i
   const arma::vec w(n, arma::fill::ones);
   const LKDData D{y, X, Z_phi, nullptr, offset, w, model_code, regime_code, t_cap};
-  arma::mat obs;
-  if (!eval_lkd(par, D, 1, 0.0, &obs).valid) stop("The model cannot be evaluated at the supplied parameters.");
-  arma::mat Delta = (X.each_col() % obs.col(0)).t();
-  if (D.has_phi()) Delta = arma::join_cols(Delta, (Z_phi.each_col() % obs.col(1)).t());
-  if (D.has_beta()) Delta = arma::join_cols(Delta, obs.col(2).t());
+  const arma::mat Delta = score_matrix(par, D).t();
 
   arma::mat A = -0.5 * (hess + hess.t());
   arma::vec eigval_A;
@@ -632,43 +670,85 @@ List lkd_local_influence_cpp(const arma::vec& par,
   );
 }
 
-// Native C++ Proper Scoring Rules for LKD / ZILKD (Log-Score, RPS, Dawid-Sebastiani Score)
+// Observation scores of the count models; V_zi without columns means no zero inflation
+// [[Rcpp::export]]
+arma::mat lkd_scores_cpp(const arma::vec& par,
+                         const arma::ivec& y,
+                         const arma::mat& X,
+                         const arma::mat& Z_phi,
+                         const arma::mat& V_zi,
+                         const arma::vec& offset,
+                         int model_code,
+                         int regime_code,
+                         int t_cap) {
+  const arma::vec w(y.n_elem, arma::fill::ones);
+  const LKDData D{y, X, Z_phi, V_zi.n_cols > 0 ? &V_zi : nullptr, offset, w, model_code, regime_code, t_cap};
+  return score_matrix(par, D);
+}
+
+// Mean, variance and end of the support (NA when it is not truncated) of the count distribution
+// of each observation, without zero inflation
+// [[Rcpp::export]]
+List lkd_law_cpp(const arma::vec& mu,
+                 const arma::vec& phi,
+                 const arma::vec& beta,
+                 const LogicalVector& truncate,
+                 int t_cap) {
+  const int n = mu.n_elem;
+  NumericVector mean(n), var(n);
+  IntegerVector last(n, NA_INTEGER);
+  for (int i = 0; i < n; ++i) {
+    if ((i & 63) == 0) checkUserInterrupt();
+    const CountLaw L = count_law(mu[i], phi[i], beta[i], truncate[i] == TRUE, t_cap, false);
+    mean[i] = L.mean;
+    var[i] = L.var;
+    if (L.last >= 0) last[i] = L.last;
+  }
+  return List::create(_["mean"] = mean, _["var"] = var, _["last"] = last);
+}
+
+// Logarithmic, ranked probability and Dawid-Sebastiani scores of the (zero-inflated) count models.
+// eta_pi is the logit of the inflation probability, -Inf when there is none.
 // [[Rcpp::export]]
 List lkd_scoring_rules_cpp(const arma::ivec& y,
                            const arma::vec& mu,
                            const arma::vec& phi,
                            const arma::vec& beta,
-                           const arma::vec& pi,
-                           bool truncate = false,
-                           int t_cap = -1) {
+                           const arma::vec& eta_pi,
+                           const LogicalVector& truncate,
+                           int t_cap) {
   const arma::uword n = y.n_elem;
   arma::vec log_score(n), rps(n), dss(n);
 
   for (arma::uword i = 0; i < n; ++i) {
+    checkUserInterrupt();
     const int yi = y[i];
-    const double lp = zilkd_logpmf_scalar(yi, mu[i], phi[i], beta[i], pi[i], truncate, t_cap);
-    log_score[i] = -lp;
-
-    // Exact predictive mean & variance (accounting for truncation and zero-inflation)
-    double m_base = mu[i], v_base = phi[i] * mu[i];
-    if (truncate) {
-      TruncEval tv = eval_trunc_orth(0, mu[i], phi[i], beta[i], 0, t_cap);
-      if (tv.valid) { m_base = tv.mu_t; v_base = tv.var_t; }
+    const CountLaw L = count_law(mu[i], phi[i], beta[i], truncate[i] == TRUE, t_cap, yi > 1000);
+    if (!L.valid) {
+      log_score[i] = rps[i] = dss[i] = NA_REAL;
+      continue;
     }
-    const double omp = 1.0 - pi[i];
-    const double pred_mean = omp * m_base;
-    const double pred_var = std::max(1e-12, omp * (v_base + pi[i] * m_base * m_base));
-    dss[i] = std::log(pred_var) + (static_cast<double>(yi) - pred_mean) * (static_cast<double>(yi) - pred_mean) / pred_var;
+    // log pi and log(1 - pi) without cancellation
+    const double e = eta_pi[i], soft = std::log1p(std::exp(-std::abs(e)));
+    const double lpi = std::min(e, 0.0) - soft, l1p = -std::max(e, 0.0) - soft;
+    auto logpmf = [&](int k) {
+      const double lp = l1p + count_logpmf(k, mu[i], phi[i], beta[i], L);
+      return (k == 0) ? log_sum_exp2(lpi, lp) : lp;
+    };
+    log_score[i] = -logpmf(yi);
+
+    const double omp = std::exp(l1p), pi = std::exp(lpi), dy = static_cast<double>(yi);
+    const double pred_mean = omp * L.mean;
+    const double pred_var = std::max(1e-12, omp * (L.var + pi * L.mean * L.mean));
+    dss[i] = std::log(pred_var) + (dy - pred_mean) * (dy - pred_mean) / pred_var;
 
     // RPS = sum_{k=0}^{K} (F(k) - I(y <= k))^2
     const int K_lim = std::max(yi + 15, static_cast<int>(std::ceil(pred_mean + 8.0 * std::sqrt(pred_var))));
-    double rps_i = 0.0;
-    double cdf = 0.0;
+    double rps_i = 0.0, cdf = 0.0;
     for (int k = 0; k <= K_lim; ++k) {
-      const double pk = std::exp(zilkd_logpmf_scalar(k, mu[i], phi[i], beta[i], pi[i], truncate, t_cap));
-      cdf = std::min(1.0, cdf + pk);
-      const double ind_le = (yi <= k) ? 1.0 : 0.0;
-      rps_i += (cdf - ind_le) * (cdf - ind_le);
+      cdf = std::min(1.0, cdf + std::exp(logpmf(k)));
+      const double d = cdf - ((yi <= k) ? 1.0 : 0.0);
+      rps_i += d * d;
       if (k >= yi && (1.0 - cdf) < 1e-8) break;
     }
     rps[i] = rps_i;

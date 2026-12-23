@@ -172,7 +172,9 @@ mean_prob <- function(eta, link) {
 # Inverse of the information matrix of a fit, with NA for the parameters whose standard error is
 # undefined. Parameters at a limit or in a flat direction are fixed before the inversion; on a wall
 # the curvature across the wall is added, so the others get the covariance along the wall.
-wald_vcov <- function(info, wald) {
+# With `meat`, the cross-product of the observation scores, the result is the sandwich
+# info^{-1} meat info^{-1}.
+wald_vcov <- function(info, wald, meat = NULL) {
   p <- nrow(info)
   out <- matrix(NA_real_, p, p, dimnames = dimnames(info))
   if (!wald$code %in% c(0L, 4L, 6L, 7L)) return(out)
@@ -182,6 +184,10 @@ wald_vcov <- function(info, wald) {
   d <- sqrt(abs(diag(A)))
   inv <- tryCatch(chol2inv(chol(A / outer(d, d))) / outer(d, d), error = function(e) NULL)
   if (is.null(inv)) return(out)
+  if (!is.null(meat)) {
+    inv <- inv %*% meat[keep, keep, drop = FALSE] %*% inv
+    inv <- (inv + t(inv)) / 2
+  }
   out[keep, keep] <- inv
   out[wald$affected, ] <- NA_real_
   out[, wald$affected] <- NA_real_

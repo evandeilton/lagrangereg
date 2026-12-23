@@ -66,9 +66,8 @@ An object of class \code{c("qpdreg", "lagrangereg")}, a list with components
 (\eqn{\beta}{beta}), \code{dispersion} (\eqn{\delta}{delta}) and \code{r}
 (\eqn{\eta_r}{eta_r}, on the link scale); absent parts have length zero.}
 \item{par}{all estimates in one vector, with names prefixed \verb{s:} and \verb{r:}.}
-\item{vcov}{covariance matrix from the inverse observed information, or the
-expected one with \code{vcov.type = "expected"}; \code{NA} where the Wald standard
-error is undefined.}
+\item{vcov}{covariance matrix of the type \code{vcov.type} of
+\code{\link[=lagrangereg.control]{lagrangereg.control()}}; \code{NA} where the Wald standard error is undefined.}
 \item{hessian}{observed Hessian of the log-likelihood at \code{par}.}
 \item{fisher}{expected Fisher information with \code{vcov.type = "expected"}, and
 an empty matrix otherwise.}
@@ -90,6 +89,8 @@ rows without trials.}
 \item{y, size, X, Z.s, offset}{successes, trials, design matrices and
 offset.}
 \item{terms, formula, formula.s, model}{terms, formulas and model frame.}
+\item{design}{list with the terms, factor levels and contrasts of the
+submodels, used for new data.}
 \item{control}{the control list used.}
 }
 \description{
@@ -216,6 +217,7 @@ summary(qbd)
 c(Binomial = bin$convergence, QBD2 = qbd$convergence)
 lrtest(bin, qbd)
 predict(qbd, newdata = data.frame(x = c(-1, 0, 1)), type = "prob")
+predict(qbd, newdata = data.frame(x = c(-1, 0, 1)), size = 10)
 head(residuals(qbd, type = "quantile", seed = 1))
 
 # Affected fetuses in litters of Dutch rabbits under four treatment groups

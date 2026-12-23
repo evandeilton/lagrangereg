@@ -77,9 +77,43 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
+// lkd_scores_cpp
+arma::mat lkd_scores_cpp(const arma::vec& par, const arma::ivec& y, const arma::mat& X, const arma::mat& Z_phi, const arma::mat& V_zi, const arma::vec& offset, int model_code, int regime_code, int t_cap);
+RcppExport SEXP _lagrangereg_lkd_scores_cpp(SEXP parSEXP, SEXP ySEXP, SEXP XSEXP, SEXP Z_phiSEXP, SEXP V_ziSEXP, SEXP offsetSEXP, SEXP model_codeSEXP, SEXP regime_codeSEXP, SEXP t_capSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< const arma::vec& >::type par(parSEXP);
+    Rcpp::traits::input_parameter< const arma::ivec& >::type y(ySEXP);
+    Rcpp::traits::input_parameter< const arma::mat& >::type X(XSEXP);
+    Rcpp::traits::input_parameter< const arma::mat& >::type Z_phi(Z_phiSEXP);
+    Rcpp::traits::input_parameter< const arma::mat& >::type V_zi(V_ziSEXP);
+    Rcpp::traits::input_parameter< const arma::vec& >::type offset(offsetSEXP);
+    Rcpp::traits::input_parameter< int >::type model_code(model_codeSEXP);
+    Rcpp::traits::input_parameter< int >::type regime_code(regime_codeSEXP);
+    Rcpp::traits::input_parameter< int >::type t_cap(t_capSEXP);
+    rcpp_result_gen = Rcpp::wrap(lkd_scores_cpp(par, y, X, Z_phi, V_zi, offset, model_code, regime_code, t_cap));
+    return rcpp_result_gen;
+END_RCPP
+}
+// lkd_law_cpp
+List lkd_law_cpp(const arma::vec& mu, const arma::vec& phi, const arma::vec& beta, const LogicalVector& truncate, int t_cap);
+RcppExport SEXP _lagrangereg_lkd_law_cpp(SEXP muSEXP, SEXP phiSEXP, SEXP betaSEXP, SEXP truncateSEXP, SEXP t_capSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< const arma::vec& >::type mu(muSEXP);
+    Rcpp::traits::input_parameter< const arma::vec& >::type phi(phiSEXP);
+    Rcpp::traits::input_parameter< const arma::vec& >::type beta(betaSEXP);
+    Rcpp::traits::input_parameter< const LogicalVector& >::type truncate(truncateSEXP);
+    Rcpp::traits::input_parameter< int >::type t_cap(t_capSEXP);
+    rcpp_result_gen = Rcpp::wrap(lkd_law_cpp(mu, phi, beta, truncate, t_cap));
+    return rcpp_result_gen;
+END_RCPP
+}
 // lkd_scoring_rules_cpp
-List lkd_scoring_rules_cpp(const arma::ivec& y, const arma::vec& mu, const arma::vec& phi, const arma::vec& beta, const arma::vec& pi, bool truncate, int t_cap);
-RcppExport SEXP _lagrangereg_lkd_scoring_rules_cpp(SEXP ySEXP, SEXP muSEXP, SEXP phiSEXP, SEXP betaSEXP, SEXP piSEXP, SEXP truncateSEXP, SEXP t_capSEXP) {
+List lkd_scoring_rules_cpp(const arma::ivec& y, const arma::vec& mu, const arma::vec& phi, const arma::vec& beta, const arma::vec& eta_pi, const LogicalVector& truncate, int t_cap);
+RcppExport SEXP _lagrangereg_lkd_scoring_rules_cpp(SEXP ySEXP, SEXP muSEXP, SEXP phiSEXP, SEXP betaSEXP, SEXP eta_piSEXP, SEXP truncateSEXP, SEXP t_capSEXP) {
 BEGIN_RCPP
     Rcpp::RObject rcpp_result_gen;
     Rcpp::RNGScope rcpp_rngScope_gen;
@@ -87,10 +121,10 @@ BEGIN_RCPP
     Rcpp::traits::input_parameter< const arma::vec& >::type mu(muSEXP);
     Rcpp::traits::input_parameter< const arma::vec& >::type phi(phiSEXP);
     Rcpp::traits::input_parameter< const arma::vec& >::type beta(betaSEXP);
-    Rcpp::traits::input_parameter< const arma::vec& >::type pi(piSEXP);
-    Rcpp::traits::input_parameter< bool >::type truncate(truncateSEXP);
+    Rcpp::traits::input_parameter< const arma::vec& >::type eta_pi(eta_piSEXP);
+    Rcpp::traits::input_parameter< const LogicalVector& >::type truncate(truncateSEXP);
     Rcpp::traits::input_parameter< int >::type t_cap(t_capSEXP);
-    rcpp_result_gen = Rcpp::wrap(lkd_scoring_rules_cpp(y, mu, phi, beta, pi, truncate, t_cap));
+    rcpp_result_gen = Rcpp::wrap(lkd_scoring_rules_cpp(y, mu, phi, beta, eta_pi, truncate, t_cap));
     return rcpp_result_gen;
 END_RCPP
 }
@@ -142,6 +176,27 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
+// qpd2_scores_cpp
+arma::mat qpd2_scores_cpp(const arma::vec& par, const arma::ivec& y, const arma::ivec& size, const arma::mat& X, const arma::mat& Z_s, const arma::vec& offset, int model_code, int link_code, int link_s_code, int link_r_code, double tau);
+RcppExport SEXP _lagrangereg_qpd2_scores_cpp(SEXP parSEXP, SEXP ySEXP, SEXP sizeSEXP, SEXP XSEXP, SEXP Z_sSEXP, SEXP offsetSEXP, SEXP model_codeSEXP, SEXP link_codeSEXP, SEXP link_s_codeSEXP, SEXP link_r_codeSEXP, SEXP tauSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< const arma::vec& >::type par(parSEXP);
+    Rcpp::traits::input_parameter< const arma::ivec& >::type y(ySEXP);
+    Rcpp::traits::input_parameter< const arma::ivec& >::type size(sizeSEXP);
+    Rcpp::traits::input_parameter< const arma::mat& >::type X(XSEXP);
+    Rcpp::traits::input_parameter< const arma::mat& >::type Z_s(Z_sSEXP);
+    Rcpp::traits::input_parameter< const arma::vec& >::type offset(offsetSEXP);
+    Rcpp::traits::input_parameter< int >::type model_code(model_codeSEXP);
+    Rcpp::traits::input_parameter< int >::type link_code(link_codeSEXP);
+    Rcpp::traits::input_parameter< int >::type link_s_code(link_s_codeSEXP);
+    Rcpp::traits::input_parameter< int >::type link_r_code(link_r_codeSEXP);
+    Rcpp::traits::input_parameter< double >::type tau(tauSEXP);
+    rcpp_result_gen = Rcpp::wrap(qpd2_scores_cpp(par, y, size, X, Z_s, offset, model_code, link_code, link_s_code, link_r_code, tau));
+    return rcpp_result_gen;
+END_RCPP
+}
 // qpd2_scoring_rules_cpp
 List qpd2_scoring_rules_cpp(const arma::ivec& y, const arma::ivec& size, const arma::vec& prob, const arma::vec& s, const arma::vec& r);
 RcppExport SEXP _lagrangereg_qpd2_scoring_rules_cpp(SEXP ySEXP, SEXP sizeSEXP, SEXP probSEXP, SEXP sSEXP, SEXP rSEXP) {
@@ -162,9 +217,12 @@ static const R_CallMethodDef CallEntries[] = {
     {"_lagrangereg_lkd_fit_cpp", (DL_FUNC) &_lagrangereg_lkd_fit_cpp, 12},
     {"_lagrangereg_zilkd_fit_cpp", (DL_FUNC) &_lagrangereg_zilkd_fit_cpp, 15},
     {"_lagrangereg_lkd_local_influence_cpp", (DL_FUNC) &_lagrangereg_lkd_local_influence_cpp, 9},
+    {"_lagrangereg_lkd_scores_cpp", (DL_FUNC) &_lagrangereg_lkd_scores_cpp, 9},
+    {"_lagrangereg_lkd_law_cpp", (DL_FUNC) &_lagrangereg_lkd_law_cpp, 5},
     {"_lagrangereg_lkd_scoring_rules_cpp", (DL_FUNC) &_lagrangereg_lkd_scoring_rules_cpp, 7},
     {"_lagrangereg_qpd2_fit_cpp", (DL_FUNC) &_lagrangereg_qpd2_fit_cpp, 16},
     {"_lagrangereg_qpd2_local_influence_cpp", (DL_FUNC) &_lagrangereg_qpd2_local_influence_cpp, 12},
+    {"_lagrangereg_qpd2_scores_cpp", (DL_FUNC) &_lagrangereg_qpd2_scores_cpp, 11},
     {"_lagrangereg_qpd2_scoring_rules_cpp", (DL_FUNC) &_lagrangereg_qpd2_scoring_rules_cpp, 5},
     {NULL, NULL, 0}
 };

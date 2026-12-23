@@ -9,11 +9,17 @@
 #' @param digits Number of significant digits to print.
 #' @param what Component returned by `coef()`: `"all"` (default), `"mean"`,
 #'   `"dispersion"`, `"shape"` or `"zero"`.
-#' @param type For `vcov()`, `"observed"` (default), `"expected"` or
-#'   `"sandwich"`; for `predict()`, `"response"` (default), `"prob"`, `"mean"`,
-#'   `"dispersion"`, `"zero"`, `"link"` or `"nominal"`; for `residuals()`,
+#' @param type For `vcov()`, `"observed"`, `"expected"` or `"sandwich"`, and `NULL`
+#'   (default) for the matrix chosen in the fit; for `predict()`, one of the
+#'   types of the section Predictions (default `"response"`); for `residuals()`,
 #'   `"quantile"` (default), `"pearson"` or `"response"`.
 #' @param newdata Optional data frame for predictions.
+#' @param offset Numeric values, one or one per row of `newdata`, added to the
+#'   linear predictor of the mean. Required with `newdata` when the model was
+#'   fitted with the argument `offset`.
+#' @param size Number of trials of the rows of `newdata`, one value or one per
+#'   row, for [qpdreg()] models. By default it is taken from the response of the
+#'   model formula, when all of its variables are in `newdata`.
 #' @param seed Optional seed, passed to [set.seed()], for randomized quantile
 #'   residuals. A seed changes the state of the random number generator of the
 #'   session.
@@ -29,12 +35,18 @@
 #' `fitted.values` (see [lkdreg()] and [qpdreg()]), and [stats::confint()] gives
 #' Wald intervals from `coef()` and `vcov()`.
 #'
-#' `vcov()` returns the covariance matrix stored in the fit, which is based on
-#' the observed information unless a [qpdreg()] model is fitted with
-#' `vcov.type = "expected"`; this holds for `type = "observed"` as well. With
-#' `type = "expected"` the inverse expected information is returned when the fit
-#' stores it, and the stored matrix otherwise. No sandwich estimator is
-#' computed: `type = "sandwich"` returns the stored matrix.
+#' `vcov()` returns the covariance matrix stored in the fit, which is of the
+#' type `vcov.type` of [lagrangereg.control()]. With \eqn{A}{A} the observed
+#' information, minus the Hessian of the log-likelihood, and \eqn{u_i}{u_i} the
+#' score of observation \eqn{i}{i} at the estimates, the argument `type` gives
+#' \describe{
+#'   \item{`"observed"`}{\eqn{A^{-1}}{A^-1}.}
+#'   \item{`"expected"`}{the inverse of the expected information, for
+#'     [qpdreg()] only; an error for [lkdreg()].}
+#'   \item{`"sandwich"`}{\eqn{A^{-1} B A^{-1}}{A^-1 B A^-1} with
+#'     \eqn{B = \sum_i u_i u_i^\top}{B = sum_i u_i u_i'} (White, 1982), without
+#'     a small-sample factor.}
+#' }
 #'
 #' @section Summary and printing:
 #' `summary()` returns a list of class `"summary.lagrangereg"` with `call`,
@@ -44,61 +56,66 @@
 #' print methods return their argument invisibly.
 #'
 #' @section Predictions:
-#' Without `newdata`, `predict()` returns a component of the fit, one value per
-#' observation.
+#' `predict()` returns one value per observation, or per row of `newdata`. The
+#' meaning of `type` is the same in both cases. \eqn{E(C)}{E(C)} is the mean of
+#' the count distribution without zero inflation: \eqn{\mu}{mu} for an
+#' observation that is not truncated, and the sum
+#' \eqn{\sum_y y P(y)}{sum_y y P(y)} over the finite support for a truncated one
+#' (see [lkdreg()]).
 #'
 #' | `type` | `"lkdreg"` | `"qpdreg"` |
 #' |---|---|---|
-#' | `"response"` | \eqn{(1-\pi)\mu}{(1 - pi) mu} | \eqn{n p}{n p} |
-#' | `"prob"` | \eqn{(1-\pi)\mu}{(1 - pi) mu} | \eqn{p}{p} |
-#' | `"mean"` | \eqn{\mu}{mu} | \eqn{n p}{n p} |
-#' | `"nominal"` | \eqn{\mu}{mu} | \eqn{n p}{n p} |
-#' | `"dispersion"` | \eqn{\phi}{phi} | \eqn{s}{s} |
-#' | `"zero"` | \eqn{\pi}{pi} | \eqn{n p}{n p} |
+#' | `"response"` | mean of the response, \eqn{(1-\pi)E(C)}{(1 - pi) E(C)} | \eqn{n p}{n p} |
+#' | `"mean"` | \eqn{E(C)}{E(C)} | \eqn{n p}{n p} |
+#' | `"mu"`, `"nominal"` | parameter \eqn{\mu}{mu} | \eqn{n p}{n p} |
 #' | `"link"` | \eqn{\log\mu}{log mu} | \eqn{g(p)}{g(p)} |
+#' | `"prob"` | error | \eqn{p}{p} |
+#' | `"dispersion"` | \eqn{\phi}{phi} | \eqn{s}{s} |
+#' | `"shape"` | \eqn{\beta}{beta} | \eqn{r}{r} |
+#' | `"zero"` | \eqn{\pi}{pi} | error |
 #'
-#' With `newdata`, the values differ as follows.
+#' For new data:
 #' \itemize{
-#'   \item For `"qpdreg"` objects every `type` except `"link"` returns the
-#'     probability \eqn{p}{p}, **not** a count: multiply by the number of
-#'     trials to obtain the mean.
-#'   \item For `"lkdreg"` objects, `"link"` returns \eqn{\log\mu}{log mu};
-#'     `"mean"` and `"nominal"` return \eqn{\mu}{mu}; `"zero"` returns
-#'     \eqn{\pi}{pi} and `"response"`, `"prob"` and `"dispersion"` return
-#'     \eqn{(1-\pi)\mu}{(1 - pi) mu} for zero-inflated fits. For other fits
-#'     every `type` except `"link"` returns \eqn{\mu}{mu}. The dispersion is
-#'     not predicted for new data.
-#'   \item Offsets are not applied, but the variables of [stats::offset()]
-#'     terms must be in `newdata`.
-#'   \item Factors in `newdata` need the same levels, in the same order, as in
-#'     the fitted data.
+#'   \item Each submodel is evaluated with its own formula and with the factor
+#'     levels, contrasts and data-dependent bases of the fit, so `newdata` needs
+#'     only the variables of the submodels that `type` uses. A factor may have
+#'     only some of the levels, in any order; a new level is an error. Rows with
+#'     missing values give `NA`.
+#'   \item [stats::offset()] terms of the formula are evaluated in `newdata`. The
+#'     values given to the argument `offset` of the fit are not known for new
+#'     rows: supply them in `offset`, otherwise the types that depend on the mean
+#'     submodel give an error.
+#'   \item For [qpdreg()] models, `"response"`, `"mean"`, `"mu"`, `"nominal"`, and
+#'     `"dispersion"` with the links `"softmin"` and `"poly"`, depend on the
+#'     number of trials. It is `size` or, by default, successes plus failures of
+#'     the response in `newdata`; an error is given when neither is available.
+#'   \item For [lkdreg()] models with `regime = "full"`, rows with
+#'     \eqn{\phi(1 - \beta) < 1}{phi (1 - beta) < 1} have no distribution:
+#'     `"response"` and `"mean"` are `NA`, with a warning.
 #' }
-#' For observations of a truncated model, \eqn{\mu}{mu} is not the mean of the
-#' response (see [lkdreg()]).
 #'
 #' @section Residuals:
 #' \describe{
 #'   \item{`"response"`}{\eqn{y_i - \hat y_i}{y_i - yhat_i}, with
 #'     \eqn{\hat y_i}{yhat_i} the fitted value.}
-#'   \item{`"pearson"`}{for [lkdreg()],
-#'     \eqn{(y_i - \hat y_i)/\sqrt{\phi_i\mu_i}}{(y_i - yhat_i)/sqrt(phi_i mu_i)},
-#'     a variance that does not account for zero inflation or truncation; for
-#'     [qpdreg()], \eqn{(y_i - n_i p_i)/\sqrt{n_i p_i q_i}}{(y_i - n_i p_i)/sqrt(n_i p_i q_i)},
-#'     the binomial variance, for every family. The variance is bounded below
-#'     by 1e-12.}
+#'   \item{`"pearson"`}{\eqn{(y_i - \hat y_i)/\sqrt{v_i}}{(y_i - yhat_i)/sqrt(v_i)},
+#'     with \eqn{v_i}{v_i} the variance of the fitted distribution, bounded below
+#'     by 1e-12. For [lkdreg()],
+#'     \eqn{v = (1 - \pi)\{V(C) + \pi E(C)^2\}}{v = (1 - pi) (V(C) + pi E(C)^2)},
+#'     where \eqn{V(C)}{V(C)} is \eqn{\phi\mu}{phi mu}, or the variance of the
+#'     truncated distribution, summed over its support. For [qpdreg()],
+#'     \eqn{v}{v} is \eqn{n p q}{n p q} for binomial,
+#'     \eqn{n p q\{1 + (n - 1) r/(1 + r)\}}{n p q (1 + (n - 1) r/(1 + r))} for
+#'     beta-binomial, and the sum over \eqn{0, \ldots, n}{0, ..., n} for QBD-II
+#'     and QPD-II.}
 #'   \item{`"quantile"`}{randomized quantile residuals (Dunn and Smyth, 1996),
 #'     \eqn{\Phi^{-1}(u_i)}{qnorm(u_i)} with \eqn{u_i}{u_i} uniform on
 #'     \eqn{(F_i(y_i - 1), F_i(y_i))}{(F_i(y_i - 1), F_i(y_i))} and limited to
 #'     \eqn{[10^{-12}, 1 - 10^{-12}]}{[1e-12, 1 - 1e-12]}, where
-#'     \eqn{F_i}{F_i} is the fitted distribution function. A row of
-#'     [qpdreg()] without trials gets a standard normal draw.}
+#'     \eqn{F_i}{F_i} is the distribution function of the fitted distribution of
+#'     the observation, truncated where the likelihood is. A row of [qpdreg()]
+#'     without trials gets a standard normal draw.}
 #' }
-#' For [lkdreg()], \eqn{F_i}{F_i} is truncated only when
-#' `regime = "truncated"`. A fit with `regime = "auto"` whose likelihood is
-#' truncated (\eqn{\phi_i < \phi_{\min}}{phi_i < phi_min} or `t.cap` given)
-#' gets quantile residuals from the formula without truncation; fit with
-#' `regime = "truncated"`, which has the same likelihood, to obtain them from
-#' the fitted distribution.
 #'
 #' @section Standard errors:
 #' `vcov()` and `summary()` return `NA` for every parameter whose Wald standard
@@ -124,6 +141,9 @@
 #' *Journal of Computational and Graphical Statistics*, 5(3), 236-244.
 #' \doi{10.1080/10618600.1996.10474708}
 #'
+#' White, H. (1982). Maximum likelihood estimation of misspecified models.
+#' *Econometrica*, 50(1), 1-25. \doi{10.2307/1912526}
+#'
 #' @examples
 #' set.seed(1)
 #' d <- data.frame(x = rnorm(100))
@@ -134,6 +154,7 @@
 #' coef(fit)
 #' coef(fit, what = "dispersion")
 #' vcov(fit)
+#' sqrt(diag(vcov(fit, type = "sandwich")))
 #' confint(fit)
 #' logLik(fit)
 #' AIC(fit)
@@ -236,12 +257,13 @@ coef.lagrangereg <- function(object, what = c("all", "mean", "dispersion", "shap
 
 #' @rdname lagrangereg-methods
 #' @export
-vcov.lagrangereg <- function(object, type = c("observed", "expected", "sandwich"), ...) {
-  type <- match.arg(type)
-  if (type == "expected" && !is.null(object$fisher) && nrow(object$fisher) == length(object$par)) {
-    return(wald_vcov(object$fisher, object$wald))
+vcov.lagrangereg <- function(object, type = NULL, ...) {
+  if (is.null(type)) return(object$vcov)
+  type <- match.arg(type, c("observed", "expected", "sandwich"))
+  if (type == "expected" && object$model.type != "bounded") {
+    stop("The expected information is available for qpdreg() models only.", call. = FALSE)
   }
-  object$vcov
+  covariance(object, type)
 }
 
 #' @rdname lagrangereg-methods
@@ -265,53 +287,37 @@ fitted.lagrangereg <- function(object, ...) object$fitted.values
 #' @rdname lagrangereg-methods
 #' @export
 predict.lagrangereg <- function(object, newdata = NULL,
-                                type = c("response", "prob", "mean", "dispersion", "zero", "link", "nominal"),
-                                ...) {
+                                type = c("response", "prob", "mean", "mu", "dispersion", "shape",
+                                         "zero", "link", "nominal"),
+                                offset = NULL, size = NULL, ...) {
   type <- match.arg(type)
-  if (is.null(newdata)) {
-    if (object$model.type == "bounded") {
-      return(switch(type,
-        response = object$fitted.values,
-        prob = object$fitted.prob,
-        mean = object$fitted.values,
-        dispersion = object$s,
-        link = object$linear.predictors,
-        object$fitted.values
-      ))
-    } else {
-      return(switch(type,
-        response = object$fitted.values,
-        mean = object$mu,
-        nominal = object$mu,
-        dispersion = object$phi,
-        zero = object$pi,
-        link = object$linear.predictors,
-        object$fitted.values
-      ))
-    }
+  if (is.null(newdata) && !(is.null(offset) && is.null(size))) {
+    stop("`offset` and `size` apply to `newdata` only.", call. = FALSE)
   }
-  tt <- stats::delete.response(object$terms)
-  X_new <- model.matrix(tt, data = newdata)
-  eta1 <- as.vector(X_new %*% object$coefficients$mean)
-  if (object$model.type == "bounded") {
-    p_new <- switch(object$link,
-      logit = plogis(eta1), probit = pnorm(eta1),
-      cloglog = -expm1(-exp(eta1)), cauchit = 0.5 + atan(eta1) / pi
-    )
-    if (type == "link") return(eta1)
-    return(p_new)
-  } else {
-    mu_new <- exp(eta1)
-    if (type == "link") return(eta1)
-    if (type %in% c("mean", "nominal")) return(mu_new)
-    if (isTRUE(object$zero.inflated)) {
-      V_new <- model.matrix(object$formula.zi, data = newdata)
-      pi_new <- plogis(as.vector(V_new %*% object$coefficients$zero))
-      if (type == "zero") return(pi_new)
-      return((1 - pi_new) * mu_new)
-    }
-    return(mu_new)
+  bounded <- object$model.type == "bounded"
+  if (type == "prob" && !bounded) {
+    stop("type = \"prob\" is available for qpdreg() models only.", call. = FALSE)
   }
+  if (type == "zero" && bounded) {
+    stop("type = \"zero\" is available for lkdreg() models only.", call. = FALSE)
+  }
+  if (!is.null(size) && !bounded) {
+    stop("`size` applies to qpdreg() models only.", call. = FALSE)
+  }
+  if (!bounded) {
+    law <- count_law(object, newdata, offset, mean = !type %in% c("dispersion", "shape", "zero"))
+    return(switch(type,
+      response = law$mean, mean = law$count.mean, mu = , nominal = law$mu,
+      dispersion = law$phi, shape = law$beta, zero = law$pi, link = law$eta
+    ))
+  }
+  scaled <- object$family %in% c("QBD2", "QPD2") && object$link.s %in% c("softmin", "poly")
+  law <- bounded_law(object, newdata, offset, size, mean = type != "shape" && (type != "dispersion" || scaled))
+  if (type %in% c("response", "mean", "mu", "nominal") || (type == "dispersion" && scaled)) need_size(law)
+  switch(type,
+    response = , mean = , mu = , nominal = law$size * law$p,
+    prob = law$p, dispersion = law$s, shape = law$r, link = law$eta
+  )
 }
 
 #' @rdname lagrangereg-methods
@@ -323,18 +329,12 @@ residuals.lagrangereg <- function(object, type = c("quantile", "pearson", "respo
     return(object$y - object$fitted.values)
   }
   if (type == "pearson") {
-    if (object$model.type == "bounded") {
-      # A row without trials has v = 0 and residual 0
-      prob <- mean_prob(object$linear.predictors, object$link)
-      v <- object$size * prob$p * prob$q
-      return((object$y - object$fitted.values) / sqrt(pmax(v, 1e-12)))
-    } else {
-      v <- object$phi * object$mu
-      return((object$y - object$fitted.values) / sqrt(pmax(v, 1e-12)))
-    }
+    # Variance of the fitted distribution; a row without trials has v = 0 and residual 0
+    v <- if (object$model.type == "bounded") bounded_variance(object) else count_law(object)$var
+    return((object$y - object$fitted.values) / sqrt(pmax(v, 1e-12)))
   }
 
-  # Exact Dunn & Smyth (1996) Randomized Quantile Residuals (Theorem 6)
+  # Randomized quantile residuals of Dunn and Smyth (1996)
   if (!is.null(seed)) set.seed(seed)
   y <- object$y
   if (object$model.type == "bounded") {
@@ -356,18 +356,20 @@ residuals.lagrangereg <- function(object, type = c("quantile", "pearson", "respo
     # A row without trials carries no information: its residual is a standard normal draw
     a[object$size == 0L] <- 0.0
     b[object$size == 0L] <- 1.0
-  } else if (isTRUE(object$zero.inflated)) {
-    is_tr <- (object$regime == "truncated")
-    a <- ifelse(y == 0L, 0.0, lagrangedist::pzilkd(y - 1L, object$mu, object$phi, object$beta, object$pi,
-                                                   truncate = is_tr, t.cap = object$t.cap))
-    b <- lagrangedist::pzilkd(y, object$mu, object$phi, object$beta, object$pi,
-                              truncate = is_tr, t.cap = object$t.cap)
   } else {
-    is_tr <- (object$regime == "truncated")
-    a <- ifelse(y == 0L, 0.0, lagrangedist::plkd(y - 1L, object$mu, object$phi, object$beta,
-                                                 truncate = is_tr, t.cap = object$t.cap))
-    b <- lagrangedist::plkd(y, object$mu, object$phi, object$beta,
-                            truncate = is_tr, t.cap = object$t.cap)
+    law <- count_law(object)
+    # Distribution function of the law of each observation, truncated or not
+    cdf <- function(q) {
+      out <- rep(NA_real_, length(y))
+      for (tr in unique(law$truncate)) {
+        i <- which(law$truncate == tr)
+        out[i] <- lagrangedist::pzilkd(q[i], law$mu[i], law$phi[i], law$beta[i], law$pi[i],
+                                       truncate = tr, t.cap = if (tr) object$t.cap)
+      }
+      out
+    }
+    a <- ifelse(y == 0L, 0.0, cdf(y - 1L))
+    b <- cdf(y)
   }
   u <- runif(length(y), min = pmin(a, b), max = pmax(a, b))
   qnorm(pmin(pmax(u, 1e-12), 1 - 1e-12))
@@ -380,39 +382,68 @@ residuals.lagrangereg <- function(object, type = c("quantile", "pearson", "respo
 #'
 #' @details
 #' With log-likelihoods \eqn{\ell_0}{l0} and \eqn{\ell_1}{l1} and numbers of
-#' parameters \eqn{k_0}{k0} and \eqn{k_1}{k1}, the statistic is
+#' parameters \eqn{k_0 < k_1}{k0 < k1}, the statistic is
 #' \eqn{\Lambda = \max\{0, 2(\ell_1 - \ell_0)\}}{LR = max(0, 2 (l1 - l0))} on
-#' \eqn{d = k_1 - k_0}{d = k1 - k0} degrees of freedom. The reference
-#' distribution depends on the two families (Self and Liang, 1987):
+#' \eqn{d = k_1 - k_0}{d = k1 - k0} degrees of freedom.
 #'
-#' | null, alternative | \eqn{d}{d} | p-value |
-#' |---|---|---|
-#' | Binomial, BetaBinomial | 1 | \eqn{P(\chi^2_1 > \Lambda)/2}{P(chi2_1 > LR)/2}, and 1 if \eqn{\Lambda = 0}{LR = 0} |
-#' | GPD, LKD | 1 | the same |
-#' | Poisson, LKD | 2 | \eqn{\{P(\chi^2_1 > \Lambda) + P(\chi^2_2 > \Lambda)\}/2}{(P(chi2_1 > LR) + P(chi2_2 > LR))/2} |
-#' | any other | | \eqn{P(\chi^2_{\max(1, d)} > \Lambda)}{P(chi2_max(1,d) > LR)} |
+#' ## Conditions
+#' The two models can be given in any order; the one with fewer parameters is the
+#' null model. An error is given when the responses differ, when the numbers of
+#' parameters are equal, or when the models are not nested: by family, by the
+#' column spaces of the submodels, or by link, `regime` and `t.cap`. A warning is
+#' given when the larger model has a log-likelihood more than 1e-6 below that of
+#' the smaller one, or when a fit did not converge: then at least one fit is not
+#' at its maximum.
 #'
-#' The function does not check that the models are nested, that they are fitted
-#' to the same data or that the first one is the smaller. It uses only the
-#' families, the log-likelihoods and the numbers of parameters. The rows of the
-#' table are selected by the family names, whatever the formulas.
+#' ## Reference distribution
+#' Each difference between the two models is of one kind.
 #'
-#' The last row applies the usual \eqn{\chi^2}{chi-square} distribution, whose
-#' conditions do not hold for every pair. A null value on the boundary of the
-#' parameter space occurs, for example, for Poisson against NB1, for Poisson
-#' against GPD with `regime = "full"` and in tests of zero inflation. In QPD-II
-#' with `link.s = "identity"`, the information of \eqn{(s, r)}{(s, r)} is
-#' singular at \eqn{r = 0}{r = 0}, which concerns Binomial and QBD-II against
-#' QPD-II. Interpret these p-values with care, and check the
-#' `convergence` code of both fits: the asymptotic theory assumes maxima.
+#' | difference | kind |
+#' |---|---|
+#' | covariates added to a submodel that both models have | regular |
+#' | Poisson, GPD (`regime` `"auto"` or `"truncated"`) | regular |
+#' | Poisson, GPD (`regime = "full"`), constant dispersion | boundary, \eqn{\phi = 1}{phi = 1} |
+#' | Poisson, NB1, constant dispersion | boundary, \eqn{\phi = 1}{phi = 1} |
+#' | NB1, LKD (`regime` `"auto"` or `"truncated"`) | regular |
+#' | NB1, LKD (`regime = "full"`) | unknown, wall of the domain |
+#' | Poisson or GPD, LKD | unknown, \eqn{\beta = 0}{beta = 0} is a fold where the score of \eqn{\beta}{beta} is zero |
+#' | zero inflation, constant | boundary, \eqn{\pi = 0}{pi = 0} |
+#' | zero inflation with covariates | unknown |
+#' | Binomial, BetaBinomial | boundary, \eqn{r = 0}{r = 0} |
+#' | Binomial, QBD2; BetaBinomial, QPD2 | regular; with `link.s = "log"`, boundary for constant \eqn{s}{s} |
+#' | Binomial or QBD2, QPD2 | regular; unknown when the information of \eqn{(s, r)}{(s, r)} is singular at \eqn{r = 0}{r = 0}; boundary with `link.r = "log"` |
 #'
-#' @param object The null (smaller) model, of class `"lagrangereg"`.
-#' @param ... The alternative (larger) model, of class `"lagrangereg"`.
+#' The information of \eqn{(s, r)}{(s, r)} is singular at \eqn{r = 0}{r = 0} when
+#' the coefficients of \eqn{s}{s} can change every \eqn{s_i}{s_i} by the same
+#' amount: with `link.s = "identity"` and a constant in `formula.s`, and with the
+#' other links when the factor that multiplies the predictor is constant.
+#' Where the table gives a boundary at \eqn{\phi = 1}{phi = 1} or
+#' \eqn{s = 0}{s = 0}, a dispersion submodel with covariates is unknown.
+#'
+#' The p-value is
+#' \itemize{
+#'   \item \eqn{P(\chi^2_d > \Lambda)}{P(chi2_d > LR)} when every difference is
+#'     regular;
+#'   \item \eqn{P(\chi^2_1 > \Lambda)/2}{P(chi2_1 > LR)/2}, and 1 for
+#'     \eqn{\Lambda = 0}{LR = 0} (below 1e-6), when the only difference is one
+#'     boundary parameter: the mixture
+#'     \eqn{0.5\chi^2_0 + 0.5\chi^2_1}{0.5 chi2_0 + 0.5 chi2_1} of Self and Liang
+#'     (1987, Case 5);
+#'   \item `NA` in all other cases, with the reason in `note`: an unknown
+#'     difference, a boundary parameter tested together with other parameters, or
+#'     a null fit with `convergence` code 4 to 7, which is not an interior
+#'     maximum.
+#' }
+#'
+#' @param object A fitted model of class `"lagrangereg"`.
+#' @param ... The second fitted model, of class `"lagrangereg"`.
 #'
 #' @return A list of class `"lrtest.lagrangereg"` with components
 #'   `null.family`, `alt.family`, `logLik.null`, `logLik.alt`, `statistic`,
-#'   `df`, `p.value` and `null.distribution` (a description of the reference
-#'   distribution). Its print method returns the object invisibly.
+#'   `df`, `p.value` (`NA` when no reference distribution applies),
+#'   `null.distribution` (the reference distribution used) and `note` (the null
+#'   value on the boundary or the reason for `NA`; empty in regular cases). Its
+#'   print method returns the object invisibly.
 #'
 #' @references
 #' Self, S. G. and Liang, K.-Y. (1987). Asymptotic properties of maximum
@@ -431,6 +462,7 @@ residuals.lagrangereg <- function(object, type = c("quantile", "pearson", "respo
 #' gpd <- lkdreg(y ~ 1, family = "GPD")
 #' c(Poisson = pois$convergence, GPD = gpd$convergence)
 #' lrtest(pois, gpd)
+#' lrtest(pois, lkdreg(y ~ 1, family = "NB1"))
 #'
 #' # Rabbit fetus data (Paul, 1982): binomial against beta-binomial
 #' if (requireNamespace("aod", quietly = TRUE)) {
@@ -451,40 +483,49 @@ lrtest <- function(object, ...) UseMethod("lrtest")
 #' @export
 lrtest.lagrangereg <- function(object, ...) {
   models <- list(object, ...)
-  if (length(models) != 2L) stop("lrtest.lagrangereg requires two nested models (null, alt).")
+  if (length(models) != 2L || !all(vapply(models, inherits, NA, "lagrangereg"))) {
+    stop("lrtest() requires two nested models of class \"lagrangereg\".", call. = FALSE)
+  }
+  if (models[[1L]]$df > models[[2L]]$df) models <- rev(models)
   m0 <- models[[1L]]
   m1 <- models[[2L]]
-  stat <- max(0.0, 2.0 * (m1$logLik - m0$logLik))
-  df_diff <- m1$df - m0$df
-
-  # Automatic Theorem 5 boundary mixture detection
-  boundary_note <- "Standard chi-square"
-  if (m0$family == "Binomial" && m1$family == "BetaBinomial" && df_diff == 1L) {
-    pval <- if (stat <= 0) 1.0 else 0.5 * pchisq(stat, df = 1, lower.tail = FALSE)
-    boundary_note <- "Self-Liang boundary mixture: 0.5*chi2(0) + 0.5*chi2(1)"
-  } else if (m0$family == "GPD" && m1$family == "LKD" && df_diff == 1L) {
-    pval <- if (stat <= 0) 1.0 else 0.5 * pchisq(stat, df = 1, lower.tail = FALSE)
-    boundary_note <- "Self-Liang boundary mixture: 0.5*chi2(0) + 0.5*chi2(1) (fold xi = 0)"
-  } else if (m0$family == "Poisson" && m1$family == "LKD" && df_diff == 2L) {
-    pval <- 0.5 * pchisq(stat, df = 1, lower.tail = FALSE) + 0.5 * pchisq(stat, df = 2, lower.tail = FALSE)
-    boundary_note <- "Self-Liang boundary mixture: 0.5*chi2(1) + 0.5*chi2(2)"
-  } else {
-    pval <- pchisq(stat, df = max(1L, df_diff), lower.tail = FALSE)
+  check_nested(m0, m1)
+  gain <- m1$logLik - m0$logLik
+  if (gain < -1e-6) {
+    warning("The larger model has the smaller log-likelihood: at least one fit is not at its maximum.",
+            call. = FALSE)
+  } else if (any(c(m0$convergence, m1$convergence) %in% c(1L, 3L))) {
+    warning("At least one of the fits did not converge.", call. = FALSE)
   }
-
+  stat <- max(0.0, 2.0 * gain)
+  df <- as.integer(m1$df - m0$df)
+  ref <- lrt_reference(m0, m1, df)
+  pval <- switch(ref$kind,
+    regular = pchisq(stat, df = df, lower.tail = FALSE),
+    # At a boundary estimate the two log-likelihoods agree up to the optimizer tolerance
+    boundary = if (stat < 1e-6) 1.0 else 0.5 * pchisq(stat, df = 1, lower.tail = FALSE),
+    unknown = NA_real_
+  )
   structure(list(
     null.family = m0$family, alt.family = m1$family,
     logLik.null = m0$logLik, logLik.alt = m1$logLik,
-    statistic = stat, df = df_diff, p.value = pval,
-    null.distribution = boundary_note
+    statistic = stat, df = df, p.value = pval,
+    null.distribution = switch(ref$kind,
+      regular = sprintf("chi-square with %d df", df),
+      boundary = "Self-Liang boundary mixture: 0.5*chi2(0) + 0.5*chi2(1)",
+      unknown = "not available"
+    ),
+    note = ref$note
   ), class = "lrtest.lagrangereg")
 }
 
 #' @export
 print.lrtest.lagrangereg <- function(x, ...) {
   cat("Likelihood Ratio Test (", x$null.family, " vs. ", x$alt.family, ")\n", sep = "")
-  cat(sprintf("  LRT = %.4f, df = %d, p-value = %.4g\n", x$statistic, x$df, x$p.value))
+  cat(sprintf("  LRT = %.4f, df = %d, p-value = %s\n", x$statistic, x$df,
+              if (is.na(x$p.value)) "NA" else sprintf("%.4g", x$p.value)))
   cat("  Null distribution:", x$null.distribution, "\n")
+  if (nzchar(x$note)) cat("  Note:", x$note, "\n")
   invisible(x)
 }
 
@@ -568,36 +609,31 @@ local.influence.lagrangereg <- function(object, type = c("case.weight"), ...) {
             object$convergence, ".", call. = FALSE)
   }
   if (object$model.type == "bounded") {
-    model_code <- switch(object$family, Binomial = 0L, QBD2 = 1L, BetaBinomial = 2L, QPD2 = 3L)
-    link_code <- switch(object$link, logit = 0L, probit = 1L, cloglog = 2L, cauchit = 3L)
-    link_s_code <- switch(object$link.s, softmin = 0L, poly = 1L, identity = 2L, log = 3L)
-    link_r_code <- switch(object$link.r, identity = 0L, log = 1L)
+    code <- bounded_codes(object)
     return(qpd2_local_influence_cpp(
       object$par, object$y, object$size, object$X, object$Z.s, object$offset,
-      object$hessian, model_code, link_code, link_s_code, link_r_code, as.double(object$tau)
+      object$hessian, code$model, code$link, code$link.s, code$link.r, as.double(object$tau)
     ))
   } else {
     if (isTRUE(object$zero.inflated)) {
-      stop("local.influence for ZILKD is scheduled for the next increment.")
+      stop("local.influence() is not available for zero-inflated fits.", call. = FALSE)
     }
-    model_code <- switch(object$family, Poisson = 0L, GPD = 1L, NB1 = 2L, LKD = 3L)
-    regime_code <- switch(object$regime, auto = 0L, full = 1L, truncated = 2L)
-    tc <- if (is.null(object$t.cap)) -1L else as.integer(object$t.cap)
+    code <- count_codes(object)
     return(lkd_local_influence_cpp(
       object$par, object$y, object$X, object$Z.phi, object$offset,
-      object$hessian, model_code, regime_code, tc
+      object$hessian, code$model, code$regime, cap_code(object$t.cap)
     ))
   }
 }
 
 #' Proper Scoring Rules for Fitted Models
 #'
-#' Scores of the fitted predictive distributions at the observed counts
-#' (Gneiting and Raftery, 2007; Czado, Gneiting and Held, 2009), negatively
+#' Scores of the fitted predictive distributions at the counts of the fit or of
+#' new data (Gneiting and Raftery, 2007; Czado, Gneiting and Held, 2009), negatively
 #' oriented: smaller values are better.
 #'
 #' @details
-#' With \eqn{P_i}{P_i} the fitted mass function, \eqn{F_i}{F_i} its
+#' With \eqn{P_i}{P_i} the fitted mass function, truncated where the likelihood is, \eqn{F_i}{F_i} its
 #' distribution function and \eqn{y_i}{y_i} the count:
 #' \describe{
 #'   \item{logarithmic score}{\eqn{-\log P_i(y_i)}{-log P_i(y_i)}.}
@@ -611,30 +647,31 @@ local.influence.lagrangereg <- function(object, type = c("case.weight"), ...) {
 #'     deviations.}
 #'   \item{Brier (quadratic) score, bounded counts only}{\eqn{\sum_{k=0}^{n_i} \{P_i(k) - I(y_i = k)\}^2}{sum_{k=0}^{n_i} (P_i(k) - I(y_i = k))^2}.}
 #'   \item{Dawid-Sebastiani score, unbounded counts only}{\eqn{\log \sigma_i^2 + (y_i - m_i)^2/\sigma_i^2}{log sigma_i^2 + (y_i - m_i)^2 / sigma_i^2},
-#'     with \eqn{m_i = (1 - \pi_i)\mu_i^*}{m_i = (1 - pi_i) mu*_i} and
-#'     \eqn{\sigma_i^2 = (1 - \pi_i)(v_i^* + \pi_i \mu_i^{*2})}{sigma_i^2 = (1 - pi_i) (v*_i + pi_i mu*_i^2)},
-#'     where \eqn{\mu_i^*}{mu*_i} and \eqn{v_i^*}{v*_i} are
-#'     \eqn{\mu_i}{mu_i} and \eqn{\phi_i\mu_i}{phi_i mu_i}, or the mean and
-#'     variance of the truncated distribution when `regime = "truncated"`.}
+#'     with \eqn{m_i}{m_i} and \eqn{\sigma_i^2}{sigma_i^2} the mean and variance
+#'     of the fitted distribution, with truncation and zero inflation (see
+#'     [lagrangereg-methods]).}
 #' }
-#' The scores are computed on the data of the fit: `newdata` and `y.new` are
-#' not used.
+#' On the data of the fit, the logarithmic scores add up to `-logLik(object)`.
 #'
-#' For [lkdreg()], the distribution is truncated only when
-#' `regime = "truncated"`. For a fit with `regime = "auto"` whose likelihood is
-#' truncated (\eqn{\phi_i < \phi_{\min}}{phi_i < phi_min} or `t.cap` given) the
-#' scores use the formula without truncation, and the logarithmic scores do not
-#' add up to `-logLik(object)`; fit with `regime = "truncated"`, which has the
-#' same likelihood.
+#' With `newdata`, the distributions are those of [predict()][predict.lagrangereg]
+#' for the new rows and the scores are evaluated at `y.new` or, by default, at the
+#' response of the model formula in `newdata`. Rows with missing values, or with
+#' parameters for which the distribution is undefined, have score `NA`, and so
+#' have the means.
 #'
 #' @param object Fitted model of class `"lagrangereg"`.
-#' @param newdata,y.new Not used.
-#' @param ... Not used.
+#' @param newdata Optional data frame of new observations.
+#' @param y.new Observed counts of the rows of `newdata`. For [qpdreg()] models,
+#'   the successes or a two-column matrix of successes and failures. Needed when
+#'   the variables of the response are not in `newdata`.
+#' @param offset,size Offset and number of trials for `newdata`, as in
+#'   [predict()][predict.lagrangereg].
+#' @param ... Arguments of the method, such as `offset` and `size`.
 #'
 #' @return A list with one-column matrices of scores per observation and their
 #'   means: `log.score`, `rps`, `mean.log.score` and `mean.rps`, and `brier`
 #'   and `mean.brier` for [qpdreg()] or `dss` and `mean.dss` for [lkdreg()].
-#'   Rows of a [qpdreg()] fit without trials are omitted.
+#'   Rows of [qpdreg()] models without trials are omitted.
 #'
 #' @references
 #' Gneiting, T. and Raftery, A. E. (2007). Strictly proper scoring rules,
@@ -657,6 +694,8 @@ local.influence.lagrangereg <- function(object, type = c("case.weight"), ...) {
 #' fit$convergence
 #' sc <- scoring.rules(fit)
 #' c(log = sc$mean.log.score, rps = sc$mean.rps, dss = sc$mean.dss)
+#' new <- data.frame(y = rnbinom(50, mu = 3, size = 2))
+#' scoring.rules(fit, newdata = new)$mean.log.score
 #'
 #' # Inappropriate hospital days (Gange et al., 1996)
 #' if (requireNamespace("gamlss.data", quietly = TRUE)) {
@@ -677,18 +716,88 @@ scoring.rules <- function(object, newdata = NULL, y.new = NULL, ...) UseMethod("
 
 #' @rdname scoring.rules
 #' @export
-scoring.rules.lagrangereg <- function(object, newdata = NULL, y.new = NULL, ...) {
-  if (object$model.type == "bounded") {
-    k <- small_tail(object)
-    use <- object$size > 0L
-    return(qpd2_scoring_rules_cpp(k$y[use], object$size[use], k$prob[use], object$s[use], object$r[use]))
-  } else {
-    is_tr <- (object$regime == "truncated")
-    tc <- if (is.null(object$t.cap)) -1L else as.integer(object$t.cap)
-    return(lkd_scoring_rules_cpp(object$y, object$mu, object$phi,
-                                 rep_len(object$beta, object$nobs), object$pi,
-                                 truncate = is_tr, t_cap = tc))
+scoring.rules.lagrangereg <- function(object, newdata = NULL, y.new = NULL, offset = NULL,
+                                      size = NULL, ...) {
+  if (is.null(newdata) && !(is.null(y.new) && is.null(offset) && is.null(size))) {
+    stop("`y.new`, `offset` and `size` apply to `newdata` only.", call. = FALSE)
   }
+  if (object$model.type == "bounded") return(score_bounded(object, newdata, y.new, offset, size))
+  if (!is.null(size)) stop("`size` applies to qpdreg() models only.", call. = FALSE)
+  law <- count_law(object, newdata, offset)
+  y <- if (is.null(newdata)) object$y else observed_counts(object, newdata, y.new)
+  y[is.na(law$var)] <- NA
+  complete_scores(!is.na(y), c("log.score", "rps", "dss"), function(i) {
+    lkd_scoring_rules_cpp(y[i], law$mu[i], law$phi[i], law$beta[i], law$eta.pi[i], law$truncate[i],
+                          cap_code(object$t.cap))
+  })
+}
+
+# Scores of the bounded models; rows without trials are omitted
+score_bounded <- function(object, newdata, y.new, offset, size) {
+  if (is.null(newdata)) {
+    law <- bounded_law(object)
+    y <- object$y
+  } else {
+    if (is.matrix(y.new)) {
+      if (ncol(y.new) != 2L || nrow(y.new) != nrow(newdata)) {
+        stop("A matrix `y.new` must have the columns successes and failures and one row per row of `newdata`.",
+             call. = FALSE)
+      }
+      if (is.null(size)) size <- unname(y.new[, 1L] + y.new[, 2L])
+      y.new <- unname(y.new[, 1L])
+    }
+    law <- bounded_law(object, newdata, offset, size)
+    need_size(law)
+    y <- observed_counts(object, newdata, y.new)
+    if (any(y > law$size, na.rm = TRUE)) stop("Successes exceed the number of trials.", call. = FALSE)
+  }
+  use <- is.na(law$size) | law$size > 0
+  k <- small_tail(list(linear.predictors = law$eta, link = object$link, size = law$size, y = y))
+  if (!is.null(newdata)) {
+    # New rows can leave the domain of the mass function under identity links
+    bad <- use & !is.na(k$prob) & !is.na(law$size) & !is.na(law$s) & is.nan(suppressWarnings(
+      lagrangedist::dqpd2(0L, law$size, k$prob, law$s, law$r)))
+    if (any(bad)) {
+      warning("Some rows of `newdata` have (p, s, r) outside the admissible parameters; their scores are NA.",
+              call. = FALSE)
+      k$y[bad] <- NA
+    }
+  }
+  ok <- !is.na(k$y) & !is.na(k$prob) & !is.na(law$s) & !is.na(law$size)
+  complete_scores(ok[use], c("log.score", "brier", "rps"), function(i) {
+    i <- which(use)[i]
+    qpd2_scoring_rules_cpp(k$y[i], law$size[i], k$prob[i], law$s[i], law$r[i])
+  })
+}
+
+# Counts of new data: `y.new`, or the response of the model formula evaluated in `newdata`
+observed_counts <- function(object, newdata, y.new) {
+  y <- if (is.null(y.new)) new_response(object, newdata) else y.new
+  if (is.null(y)) {
+    stop("Supply the observed counts in `y.new`, or the variables of the response in `newdata`.", call. = FALSE)
+  }
+  if (is.matrix(y)) y <- y[, 1L]
+  if (!is.numeric(y) || length(y) != nrow(newdata) || any(y < 0 | y != round(y), na.rm = TRUE)) {
+    stop("The observed counts must be non-negative integers, one per row of `newdata`.", call. = FALSE)
+  }
+  as.vector(y)
+}
+
+# Scores of the rows `ok`, with NA for the other rows and for the means when there are any
+complete_scores <- function(ok, names, score) {
+  if (!any(ok)) {
+    # No row can be scored: the engine is not called on empty input
+    out <- rep(list(matrix(NA_real_, length(ok), 1L)), length(names))
+    return(stats::setNames(c(out, as.list(rep(NA_real_, length(names)))), c(names, paste0("mean.", names))))
+  }
+  out <- score(which(ok))
+  if (all(ok)) return(out)
+  lapply(out, function(v) {
+    if (!is.matrix(v)) return(NA_real_)
+    full <- matrix(NA_real_, length(ok), 1L)
+    full[ok, 1L] <- v
+    full
+  })
 }
 
 #' Worm Plot of Randomized Quantile Residuals
@@ -704,7 +813,7 @@ scoring.rules.lagrangereg <- function(object, newdata = NULL, y.new = NULL, ...)
 #' \eqn{r_{(i)} - z_i}{r_(i) - z_i} against \eqn{z_i}{z_i}, with a dashed line
 #' at zero. A model that describes the data gives points scattered around that
 #' line. No pointwise bands are drawn. See [lagrangereg-methods] for the
-#' residuals, including truncated [lkdreg()] fits.
+#' residuals.
 #'
 #' @param object Fitted model of class `"lagrangereg"`.
 #' @param seed Seed of the randomization (default 123); `NULL` uses the current

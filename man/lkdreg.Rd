@@ -66,14 +66,17 @@ An object of class \code{c("lkdreg", "lagrangereg")}, a list with components
 have length zero.}
 \item{par}{all estimates in one vector, with names prefixed \verb{phi:},
 \verb{shape:} and \verb{zi:}.}
-\item{vcov}{covariance matrix from the inverse observed information, with
-\code{NA} where the Wald standard error is undefined.}
+\item{vcov}{covariance matrix of the type \code{vcov.type} of
+\code{\link[=lagrangereg.control]{lagrangereg.control()}}, with \code{NA} where the Wald standard error is undefined.}
 \item{hessian}{observed Hessian of the log-likelihood at \code{par}.}
 \item{cond.hess}{2-norm condition number of the negative Hessian.}
-\item{fitted.values}{\eqn{(1 - \pi_i)\mu_i}{(1 - pi_i) mu_i}. This is the
-mean of the response only for observations that are not truncated.}
+\item{fitted.values}{fitted means of the response:
+\eqn{(1 - \pi_i)\mu_i}{(1 - pi_i) mu_i}, with the mean of the truncated
+distribution in place of \eqn{\mu_i}{mu_i} for truncated observations.}
 \item{mu, phi, pi}{numeric vectors of fitted
 \eqn{\mu_i}{mu_i}, \eqn{\phi_i}{phi_i} and \eqn{\pi_i}{pi_i}.}
+\item{truncated}{logical vector, \code{TRUE} for observations whose fitted
+distribution has a finite support.}
 \item{beta}{fitted shape: a scalar for \code{"LKD"}, a vector for \code{"NB1"}, 0
 otherwise.}
 \item{linear.predictors}{\eqn{\log \mu_i}{log mu_i}, including the offset.}
@@ -89,6 +92,8 @@ otherwise.}
 \item{y, X, Z.phi, V.zi, offset}{response, design matrices and offset.}
 \item{terms, formula, formula.phi, formula.zi, model}{terms, formulas and
 model frame.}
+\item{design}{list with the terms, factor levels and contrasts of the
+submodels, used for new data.}
 \item{control}{the control list used.}
 }
 \description{
@@ -138,9 +143,10 @@ and the model is the mass function restricted to
 truncated distribution \strong{\eqn{\mu}{mu} is not the mean and
 \eqn{\phi\mu}{phi mu} is not the variance}; the difference is small when
 \eqn{x_{\max}}{xmax} is far in the upper tail and can be large for small
-\eqn{\mu}{mu} or \eqn{\phi}{phi}. The components \code{mu} and \code{fitted.values}
-and the predictions of the fit are built from \eqn{\mu_i}{mu_i}, not from
-the mean of the truncated distribution.
+\eqn{\mu}{mu} or \eqn{\phi}{phi}. The component \code{mu} is the parameter
+\eqn{\mu_i}{mu_i}; \code{fitted.values} and the predictions of the response are
+means of the fitted distribution, summed over the support where it is
+truncated.
 }
 
 \subsection{Families and submodels}{
@@ -188,8 +194,8 @@ underdispersion, and \code{t.cap} is not used.}
 \item{\code{"truncated"}}{Every observation of \code{"GPD"} and \code{"LKD"} is evaluated
 with the truncated form, which coincides with the non-truncated one when
 \eqn{\phi_i \ge \phi_{\min}}{phi_i >= phi_min} and \code{t.cap} is \code{NULL}.
-The likelihood is therefore that of \code{"auto"}; \code{\link[=residuals]{residuals()}},
-\code{\link[=scoring.rules]{scoring.rules()}} and \code{\link[=wormplot]{wormplot()}} differ, see those pages.}
+The likelihood and the fitted distributions are therefore those of
+\code{"auto"}.}
 }
 For \code{"Poisson"} and \code{"NB1"} the support is truncated only when \code{t.cap} is
 given and \code{regime} is not \code{"full"}. Unless \code{regime = "full"}, counts larger
@@ -254,8 +260,7 @@ y <- rbinom(200, 1, 0.4)
 fit <- lkdreg(y ~ 1, family = "GPD", regime = "truncated")
 c(mu = fit$mu[1], phi = fit$phi[1], logLik = fit$logLik,
   code = fit$convergence)
-p <- lagrangedist::dlkd(0:100, fit$mu[1], fit$phi[1], truncate = TRUE)
-c(model.mean = sum(0:100 * p), sample.mean = mean(y))
+c(model.mean = fitted(fit)[1], sample.mean = mean(y))
 
 # Physician office visits of persons aged 66 and over in the US National
 # Medical Expenditure Survey of 1987-1988 (Deb and Trivedi, 1997)

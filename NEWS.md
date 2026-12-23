@@ -8,3 +8,7 @@
 * `lagrangereg()`: common entry point for both.
 * Standard S3 methods, `lrtest()`, randomized quantile residuals, `wormplot()`,
   `local.influence()` and `scoring.rules()`.
+* `predict()` and `scoring.rules()` accept new data, with offsets, factor levels
+  and number of trials handled as in the fit.
+* `vcov()` gives the observed, expected (`qpdreg()`) or sandwich covariance
+  matrix.

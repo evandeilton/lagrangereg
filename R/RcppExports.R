@@ -13,8 +13,16 @@ lkd_local_influence_cpp <- function(par, y, X, Z_phi, offset, hess, model_code, 
     .Call(`_lagrangereg_lkd_local_influence_cpp`, par, y, X, Z_phi, offset, hess, model_code, regime_code, t_cap)
 }
 
-lkd_scoring_rules_cpp <- function(y, mu, phi, beta, pi, truncate = FALSE, t_cap = -1L) {
-    .Call(`_lagrangereg_lkd_scoring_rules_cpp`, y, mu, phi, beta, pi, truncate, t_cap)
+lkd_scores_cpp <- function(par, y, X, Z_phi, V_zi, offset, model_code, regime_code, t_cap) {
+    .Call(`_lagrangereg_lkd_scores_cpp`, par, y, X, Z_phi, V_zi, offset, model_code, regime_code, t_cap)
+}
+
+lkd_law_cpp <- function(mu, phi, beta, truncate, t_cap) {
+    .Call(`_lagrangereg_lkd_law_cpp`, mu, phi, beta, truncate, t_cap)
+}
+
+lkd_scoring_rules_cpp <- function(y, mu, phi, beta, eta_pi, truncate, t_cap) {
+    .Call(`_lagrangereg_lkd_scoring_rules_cpp`, y, mu, phi, beta, eta_pi, truncate, t_cap)
 }
 
 qpd2_fit_cpp <- function(par_init, y, size, X, Z_s, offset, model_code, link_code, link_s_code, link_r_code, tau, maxit, reltol, gradtol, compute_fisher, trace) {
@@ -23,6 +31,10 @@ qpd2_fit_cpp <- function(par_init, y, size, X, Z_s, offset, model_code, link_cod
 
 qpd2_local_influence_cpp <- function(par, y, size, X, Z_s, offset, hess, model_code, link_code, link_s_code, link_r_code, tau) {
     .Call(`_lagrangereg_qpd2_local_influence_cpp`, par, y, size, X, Z_s, offset, hess, model_code, link_code, link_s_code, link_r_code, tau)
+}
+
+qpd2_scores_cpp <- function(par, y, size, X, Z_s, offset, model_code, link_code, link_s_code, link_r_code, tau) {
+    .Call(`_lagrangereg_qpd2_scores_cpp`, par, y, size, X, Z_s, offset, model_code, link_code, link_s_code, link_r_code, tau)
 }
 
 qpd2_scoring_rules_cpp <- function(y, size, prob, s, r) {

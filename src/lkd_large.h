@@ -80,7 +80,7 @@ inline LinearProdEval linear_prod(double A, double h, double k, int order) {
   return out;
 }
 
-// Log-PMF and derivatives in (mu, phi, beta) at a real count y > 2, for 0 <= beta < 1 (Theorem 6)
+// Log-PMF and derivatives in (mu, phi, beta) at a real count y > 2, for 0 <= beta < 1
 inline ObsDerivs derivs(double y, double mu, double phi, double beta, int order) {
   using namespace lagrangedist::lkd;
   ObsDerivs out{};
@@ -271,7 +271,7 @@ inline TruncEval eval_trunc(int y, double mu, double phi, double beta, int order
   out.g_mu = d.g_mu - s.g[0];
   out.g_phi = d.g_phi - s.g[1];
   out.g_beta = d.g_beta - s.g[2];
-  // Theorem 4(c): H_trunc = H_y - E[H_X] - Cov(g_X)
+  // H_trunc = H_y - E[H_X] - Cov(g_X)
   out.h_mumu = d.h_mumu - s.h[0] - s.c[0];
   out.h_muphi = d.h_muphi - s.h[1] - s.c[1];
   out.h_mubeta = d.h_mubeta - s.h[2] - s.c[2];

@@ -11,9 +11,11 @@
 #' @param gradtol Score tolerance along directions without curvature (default
 #'   `1e-8`). Such a direction counts as flat when its score, in units of the
 #'   square root of the information, is below `100 * gradtol`.
-#' @param vcov.type Information used for the covariance matrix: `"observed"`
-#'   (default) or `"expected"`, which applies to [qpdreg()] only. The value
-#'   `"sandwich"` is accepted and gives the observed information matrix.
+#' @param vcov.type Type of the covariance matrix of the estimates: `"observed"`
+#'   (default), the inverse of the observed information; `"expected"`, the
+#'   inverse of the expected information, for [qpdreg()] only (an error in
+#'   [lkdreg()]); or `"sandwich"`, the robust estimator described in
+#'   [lagrangereg-methods].
 #' @param n.threads Not used: the computations run in one thread. The argument is
 #'   accepted and ignored.
 #' @param trace Logical; if `TRUE`, prints the iterations.

@@ -35,12 +35,16 @@ summary(zi)
 lrtest(gp, zi)
 ```
 
-The p-value uses the chi-square distribution; see `?lrtest` for its limits.
+`lrtest()` uses a chi-square distribution or, for one parameter on the boundary
+of the parameter space, a mixture. For other nonregular comparisons, such as a
+zero-inflation submodel with covariates, the p-value is `NA`; see `?lrtest`.
 
 The mean is `mu` and the variance is `phi * mu` when
 `phi >= max(1 - beta, 1 / (1 - beta))`. Below this bound, which includes
 underdispersion, the model is a truncated and renormalized distribution on a
 finite support: `mu` is then not the mean and `phi * mu` is not the variance.
+`fitted()` and `predict()` return the mean of the fitted distribution, and
+`predict(type = "mu")` returns `mu`.
 
 ## Bounded counts
 
