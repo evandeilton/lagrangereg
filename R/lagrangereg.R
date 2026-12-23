@@ -6,15 +6,15 @@
 #'
 #' @details
 #' The models, links and estimation are described in [lkdreg()] and
-#' [qpdreg()]. The component `call` of the result is the internal call of the
-#' fitting function, so that [stats::update()] does not apply to it. The
-#' arguments `subset` and `offset` cannot be passed through `...`; an offset can
-#' be given as an [stats::offset()] term. Call [lkdreg()] or [qpdreg()]
-#' directly when these are needed.
+#' [qpdreg()]. The arguments are passed on as written and evaluated in the
+#' environment of the caller, so that `subset`, `na.action` and `offset` work as
+#' in these functions. The component `call` of the result is the call of
+#' `lagrangereg()`, and [stats::update()] applies to it.
 #'
 #' @param formula Model formula of the mean submodel, with a
 #'   `cbind(successes, failures)` response for bounded counts.
-#' @param data Data frame containing the variables. It is required.
+#' @param data Optional data frame, list or environment with the variables, as
+#'   in [lkdreg()] and [qpdreg()].
 #' @param family Family name (default `"QBD2"`, for bounded counts).
 #' @param ... Further arguments of [qpdreg()] or [lkdreg()].
 #'
@@ -35,6 +35,7 @@
 #' fit <- lagrangereg(y ~ 1, data = data.frame(y = y), family = "GPD")
 #' class(fit)
 #' c(code = fit$convergence, logLik = fit$logLik)
+#' update(fit, family = "NB1")$logLik
 #'
 #' # Rabbit fetus data (Paul, 1982)
 #' if (requireNamespace("aod", quietly = TRUE)) {
@@ -51,10 +52,16 @@ lagrangereg <- function(formula,
                                    "LKD", "GPD", "NB1", "Poisson"),
                         ...) {
   family <- match.arg(family)
-  bounded <- c("QBD2", "QPD2", "BetaBinomial", "Binomial")
-  if (family %in% bounded) {
-    qpdreg(formula = formula, data = data, family = family, ...)
+  cl <- match.call()
+  # The fitting function is called from the frame of the caller, where the arguments have their values
+  fit_call <- cl
+  fit_call[[1L]] <- if (family %in% c("QBD2", "QPD2", "BetaBinomial", "Binomial")) {
+    quote(lagrangereg::qpdreg)
   } else {
-    lkdreg(formula = formula, data = data, family = family, ...)
+    quote(lagrangereg::lkdreg)
   }
+  fit_call$family <- family
+  fit <- eval(fit_call, parent.frame())
+  fit$call <- cl
+  fit
 }

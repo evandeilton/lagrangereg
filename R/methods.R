@@ -31,9 +31,15 @@
 #' `what = "shape"` and `what = "zero"` give `NULL`, and \eqn{r}{r} is in
 #' `object$coefficients$r`. `logLik()` returns a `"logLik"` object with
 #' attributes `df` and `nobs`, so that [stats::AIC()] and [stats::BIC()]
-#' apply. `nobs()` returns the number of observations, `fitted()` the component
-#' `fitted.values` (see [lkdreg()] and [qpdreg()]), and [stats::confint()] gives
-#' Wald intervals from `coef()` and `vcov()`.
+#' apply. `nobs()` returns the number of observations used, `fitted()` the
+#' component `fitted.values` (see [lkdreg()] and [qpdreg()]), and
+#' [stats::confint()] gives Wald intervals from `coef()` and `vcov()`.
+#'
+#' For a fit with `na.action = na.exclude`, `fitted()`, `residuals()` and
+#' `predict()` without `newdata` have one value per row of the data after
+#' `subset`, with `NA` for the rows removed for missing values, as in
+#' [stats::glm()]. The components of the fit, [local.influence()] and
+#' [scoring.rules()] have the rows used only.
 #'
 #' `vcov()` returns the covariance matrix stored in the fit, which is of the
 #' type `vcov.type` of [lagrangereg.control()]. With \eqn{A}{A} the observed
@@ -52,11 +58,11 @@
 #' `summary()` returns a list of class `"summary.lagrangereg"` with `call`,
 #' `family`, `zero.inflated`, `coefficients` (a matrix of estimates, standard
 #' errors, z values and two-sided normal p-values), `logLik`, `df`, `nobs`,
-#' `AIC`, `BIC`, `iterations`, `convergence`, `message` and `cond.hess`. The
-#' print methods return their argument invisibly.
+#' `na.action`, `AIC`, `BIC`, `iterations`, `convergence`, `message` and
+#' `cond.hess`. The print methods return their argument invisibly.
 #'
 #' @section Predictions:
-#' `predict()` returns one value per observation, or per row of `newdata`. The
+#' `predict()` returns one value per observation used, or per row of `newdata`. The
 #' meaning of `type` is the same in both cases. \eqn{E(C)}{E(C)} is the mean of
 #' the count distribution without zero inflation: \eqn{\mu}{mu} for an
 #' observation that is not truncated, and the sum
@@ -211,6 +217,7 @@ summary.lagrangereg <- function(object, ...) {
     logLik = object$logLik,
     df = object$df,
     nobs = object$nobs,
+    na.action = object$na.action,
     AIC = object$AIC,
     BIC = object$BIC,
     iterations = object$iterations,
@@ -229,6 +236,7 @@ print.summary.lagrangereg <- function(x, digits = max(3L, getOption("digits") - 
   stats::printCoefmat(x$coefficients, digits = digits, signif.stars = TRUE, ...)
   cat(sprintf("\nLog-likelihood: %.4f on %d df (N = %d) | AIC: %.2f | BIC: %.2f\n",
               x$logLik, x$df, x$nobs, x$AIC, x$BIC))
+  if (nzchar(removed <- stats::naprint(x$na.action))) cat("(", removed, ")\n", sep = "")
   cat(sprintf("Convergence: %d (%d iterations) | Hessian cond: %.2e\n",
               x$convergence, x$iterations, x$cond.hess))
   cat("Message:", x$message, "\n")
@@ -282,7 +290,7 @@ nobs.lagrangereg <- function(object, ...) object$nobs
 
 #' @rdname lagrangereg-methods
 #' @export
-fitted.lagrangereg <- function(object, ...) object$fitted.values
+fitted.lagrangereg <- function(object, ...) stats::napredict(object$na.action, object$fitted.values)
 
 #' @rdname lagrangereg-methods
 #' @export
@@ -294,6 +302,8 @@ predict.lagrangereg <- function(object, newdata = NULL,
   if (is.null(newdata) && !(is.null(offset) && is.null(size))) {
     stop("`offset` and `size` apply to `newdata` only.", call. = FALSE)
   }
+  # With na.exclude, the values of the fitted rows are padded with NA for the removed rows
+  pad <- function(v) if (is.null(newdata)) stats::napredict(object$na.action, v) else v
   bounded <- object$model.type == "bounded"
   if (type == "prob" && !bounded) {
     stop("type = \"prob\" is available for qpdreg() models only.", call. = FALSE)
@@ -306,18 +316,18 @@ predict.lagrangereg <- function(object, newdata = NULL,
   }
   if (!bounded) {
     law <- count_law(object, newdata, offset, mean = !type %in% c("dispersion", "shape", "zero"))
-    return(switch(type,
+    return(pad(switch(type,
       response = law$mean, mean = law$count.mean, mu = , nominal = law$mu,
       dispersion = law$phi, shape = law$beta, zero = law$pi, link = law$eta
-    ))
+    )))
   }
   scaled <- object$family %in% c("QBD2", "QPD2") && object$link.s %in% c("softmin", "poly")
   law <- bounded_law(object, newdata, offset, size, mean = type != "shape" && (type != "dispersion" || scaled))
   if (type %in% c("response", "mean", "mu", "nominal") || (type == "dispersion" && scaled)) need_size(law)
-  switch(type,
+  pad(switch(type,
     response = , mean = , mu = , nominal = law$size * law$p,
     prob = law$p, dispersion = law$s, shape = law$r, link = law$eta
-  )
+  ))
 }
 
 #' @rdname lagrangereg-methods
@@ -326,12 +336,12 @@ residuals.lagrangereg <- function(object, type = c("quantile", "pearson", "respo
                                   seed = NULL, ...) {
   type <- match.arg(type)
   if (type == "response") {
-    return(object$y - object$fitted.values)
+    return(stats::naresid(object$na.action, object$y - object$fitted.values))
   }
   if (type == "pearson") {
     # Variance of the fitted distribution; a row without trials has v = 0 and residual 0
     v <- if (object$model.type == "bounded") bounded_variance(object) else count_law(object)$var
-    return((object$y - object$fitted.values) / sqrt(pmax(v, 1e-12)))
+    return(stats::naresid(object$na.action, (object$y - object$fitted.values) / sqrt(pmax(v, 1e-12))))
   }
 
   # Randomized quantile residuals of Dunn and Smyth (1996)
@@ -372,7 +382,7 @@ residuals.lagrangereg <- function(object, type = c("quantile", "pearson", "respo
     b <- cdf(y)
   }
   u <- runif(length(y), min = pmin(a, b), max = pmax(a, b))
-  qnorm(pmin(pmax(u, 1e-12), 1 - 1e-12))
+  stats::naresid(object$na.action, qnorm(pmin(pmax(u, 1e-12), 1 - 1e-12)))
 }
 
 #' Likelihood Ratio Test Between Two `lagrangereg` Fits

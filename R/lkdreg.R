@@ -126,30 +126,44 @@
 #' log-likelihood is the one-sided limit.
 #'
 #' ## Data
-#' The response must hold non-negative integers; non-integer values are
-#' truncated toward zero without a warning. The variables of `formula.phi`
-#' and `formula.zi` are taken from `data`; a missing value in a variable that
-#' appears only in these formulas gives an error.
+#' The response must hold non-negative integers, up to a relative rounding error
+#' of 1e-7; other values are an error, where [stats::glm()] gives a warning for
+#' non-integer counts.
+#'
+#' All submodels share one model frame, so that `subset` and `na.action` select
+#' the same rows for all of them: a missing value in any variable of any formula
+#' removes the row. With `na.action = na.exclude`, [fitted()], [residuals()] and
+#' [predict()] return `NA` for the removed rows. Unused factor levels are dropped.
+#' As in [stats::glm()], data-dependent bases such as [stats::poly()] and
+#' `splines::ns()` are computed before `subset` is applied.
+#'
+#' Each design matrix must be finite and of full column rank in the rows used. A
+#' column that is a linear combination of others gives an error with its name,
+#' where [stats::glm()] reports an `NA` coefficient.
 #'
 #' @param formula Two-sided formula of the log-mean submodel. It may contain
 #'   [stats::offset()] terms.
 #' @param formula.phi One-sided formula of the dispersion submodel (default
-#'   `~ 1`). Not used by `"Poisson"`.
+#'   `~ 1`), without [stats::offset()] terms. It does not apply to `"Poisson"`,
+#'   which ignores it with a warning.
 #' @param formula.zi Optional one-sided formula of the logit zero-inflation
-#'   submodel (default `NULL`, no zero inflation).
-#' @param data Data frame containing the variables in the model. Optional, but
-#'   required when `formula.phi` or `formula.zi` has variables that are not in
-#'   `formula`.
+#'   submodel, without [stats::offset()] terms (default `NULL`, no zero
+#'   inflation).
+#' @param data Optional data frame, list or environment with the variables of
+#'   all formulas. Variables that are not in `data` are taken from the
+#'   environment of their formula.
 #' @param subset Optional subset specification.
-#' @param na.action Function applied to the model frame of `formula` when the
-#'   data contain `NA`s.
+#' @param na.action Function applied to the model frame of all formulas when the
+#'   data contain `NA`s. The default is the `na.action` setting of [options()],
+#'   as in [stats::glm()].
 #' @param offset Optional numeric offset of the log-mean linear predictor.
 #' @param family One of `"LKD"` (default), `"GPD"`, `"NB1"` or `"Poisson"`.
 #' @param regime Support regime: `"auto"` (default), `"full"` or
 #'   `"truncated"`; see Details.
 #' @param t.cap Optional positive integer, an upper limit of the support; `NULL`
 #'   (default) for none.
-#' @param control Control list created by [lagrangereg.control()].
+#' @param control Control list created by [lagrangereg.control()], or a list of
+#'   its arguments.
 #' @param ... Arguments of [lagrangereg.control()], which override those in
 #'   `control`. Other arguments are an error.
 #'
@@ -181,7 +195,7 @@
 #'   otherwise.}
 #' \item{linear.predictors}{\eqn{\log \mu_i}{log mu_i}, including the offset.}
 #' \item{logLik, AIC, BIC}{maximized log-likelihood and information criteria.}
-#' \item{df, nobs}{number of parameters and of observations.}
+#' \item{df, nobs}{number of parameters and of observations used.}
 #' \item{iterations}{integer, iterations of the run that gave the solution.}
 #' \item{convergence, message}{code (0 to 7) and its description; see
 #'   [lagrangereg.control()].}
@@ -190,8 +204,10 @@
 #'   (parameters held fixed in the inversion), and `wall.curvature` (matrix, or
 #'   `NULL`).}
 #' \item{y, X, Z.phi, V.zi, offset}{response, design matrices and offset.}
-#' \item{terms, formula, formula.phi, formula.zi, model}{terms, formulas and
-#'   model frame.}
+#' \item{terms, formula, formula.phi, formula.zi, model}{terms of the mean
+#'   submodel, formulas, and model frame with the variables of all submodels.}
+#' \item{na.action}{information on the rows removed for missing values, or
+#'   `NULL`.}
 #' \item{design}{list with the terms, factor levels and contrasts of the
 #'   submodels, used for new data.}
 #' \item{control}{the control list used.}
@@ -294,6 +310,7 @@ lkdreg <- function(formula,
                    control = lagrangereg.control(),
                    ...) {
   cl <- match.call()
+  caller <- parent.frame()
   family <- match.arg(family)
   regime <- match.arg(regime)
   control <- merge_control(control, list(...))
@@ -301,32 +318,47 @@ lkdreg <- function(formula,
     stop("vcov.type = \"expected\" is available for qpdreg() only.", call. = FALSE)
   }
 
-  if (missing(data)) data <- environment(formula)
-  mf_call <- match.call(expand.dots = FALSE)
-  m_idx <- match(c("formula", "data", "subset", "na.action", "offset"), names(mf_call), 0L)
-  mf_call <- mf_call[c(1L, m_idx)]
-  mf_call[[1L]] <- quote(stats::model.frame)
-  mf <- eval(mf_call, parent.frame())
+  t.cap <- check_cap(t.cap)
+  formula <- stats::as.formula(formula, caller)
+  # The default is a formula of this function, whose environment need not be stored in the fit
+  if (missing(formula.phi)) environment(formula.phi) <- environment(formula)
+  formula.phi <- stats::as.formula(formula.phi, caller)
+  has_zi <- !is.null(formula.zi)
+  if (has_zi) formula.zi <- stats::as.formula(formula.zi, caller)
+  use_phi <- family != "Poisson" || is_one(formula.phi)
+  if (!use_phi) {
+    warning("`formula.phi` does not apply to family = \"Poisson\" and is ignored.", call. = FALSE)
+  }
 
-  y <- as.integer(model.response(mf))
+  submodels <- list(formula.phi = if (use_phi) formula.phi else ~ 1)
+  if (has_zi) submodels$formula.zi <- formula.zi
+  joint <- joint_frame(cl, caller, formula, submodels, if (missing(data)) NULL else data)
+  mf <- joint$frame
+  # The stored formula has the variables in place of `.`, as formula() of a glm, for update()
+  if ("." %in% all.vars(formula)) formula <- stats::formula(terms(mf))
+
+  y <- count_response(mf)
   X <- model.matrix(terms(mf), mf)
   n <- length(y)
   px <- ncol(X)
+  off <- frame_offset(mf)
 
-  off <- model.offset(mf)
-  if (is.null(off)) off <- rep(0.0, n) else off <- as.double(off)
-
-  data_sub <- if (is.data.frame(data)) data[rownames(mf), , drop = FALSE] else mf
-  des_phi <- submodel_design(formula.phi, data_sub)
+  des_phi <- joint$designs$formula.phi
   Z_phi <- des_phi$matrix
   pphi <- ncol(Z_phi)
 
-  has_zi <- !is.null(formula.zi)
-  des_zi <- if (has_zi) submodel_design(formula.zi, data_sub)
+  des_zi <- joint$designs$formula.zi
   V_zi <- if (has_zi) des_zi$matrix else matrix(0.0, nrow = n, ncol = 0L)
   pv <- ncol(V_zi)
 
-  tc <- if (is.null(t.cap)) -1L else as.integer(t.cap)
+  check_design(X, "formula")
+  check_design(Z_phi, "formula.phi")
+  if (has_zi) check_design(V_zi, "formula.zi")
+
+  tc <- if (is.null(t.cap)) -1L else t.cap
+  if (tc >= 0L && regime != "full" && any(y > tc)) {
+    stop("The response has counts above `t.cap`, which have probability zero.", call. = FALSE)
+  }
 
   # Poisson regression and the Pearson dispersion supply the starting values
   pois_fit <- glm.fit(X, y, offset = off, family = poisson())
@@ -610,6 +642,7 @@ lkdreg <- function(formula,
     formula.phi = formula.phi,
     formula.zi = formula.zi,
     model = mf,
+    na.action = attr(mf, "na.action"),
     control = control
   ), class = c("lkdreg", "lagrangereg"))
   out$vcov <- covariance(out, control$vcov.type)

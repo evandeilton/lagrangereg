@@ -95,9 +95,15 @@ class \code{"lagrangereg"}, which includes the subclasses \code{"lkdreg"} (from
 \code{what = "shape"} and \code{what = "zero"} give \code{NULL}, and \eqn{r}{r} is in
 \code{object$coefficients$r}. \code{logLik()} returns a \code{"logLik"} object with
 attributes \code{df} and \code{nobs}, so that \code{\link[stats:AIC]{stats::AIC()}} and \code{\link[stats:BIC]{stats::BIC()}}
-apply. \code{nobs()} returns the number of observations, \code{fitted()} the component
-\code{fitted.values} (see \code{\link[=lkdreg]{lkdreg()}} and \code{\link[=qpdreg]{qpdreg()}}), and \code{\link[stats:confint]{stats::confint()}} gives
-Wald intervals from \code{coef()} and \code{vcov()}.
+apply. \code{nobs()} returns the number of observations used, \code{fitted()} the
+component \code{fitted.values} (see \code{\link[=lkdreg]{lkdreg()}} and \code{\link[=qpdreg]{qpdreg()}}), and
+\code{\link[stats:confint]{stats::confint()}} gives Wald intervals from \code{coef()} and \code{vcov()}.
+
+For a fit with \code{na.action = na.exclude}, \code{fitted()}, \code{residuals()} and
+\code{predict()} without \code{newdata} have one value per row of the data after
+\code{subset}, with \code{NA} for the rows removed for missing values, as in
+\code{\link[stats:glm]{stats::glm()}}. The components of the fit, \code{\link[=local.influence]{local.influence()}} and
+\code{\link[=scoring.rules]{scoring.rules()}} have the rows used only.
 
 \code{vcov()} returns the covariance matrix stored in the fit, which is of the
 type \code{vcov.type} of \code{\link[=lagrangereg.control]{lagrangereg.control()}}. With \eqn{A}{A} the observed
@@ -118,13 +124,13 @@ a small-sample factor.}
 \code{summary()} returns a list of class \code{"summary.lagrangereg"} with \code{call},
 \code{family}, \code{zero.inflated}, \code{coefficients} (a matrix of estimates, standard
 errors, z values and two-sided normal p-values), \code{logLik}, \code{df}, \code{nobs},
-\code{AIC}, \code{BIC}, \code{iterations}, \code{convergence}, \code{message} and \code{cond.hess}. The
-print methods return their argument invisibly.
+\code{na.action}, \code{AIC}, \code{BIC}, \code{iterations}, \code{convergence}, \code{message} and
+\code{cond.hess}. The print methods return their argument invisibly.
 }
 
 \section{Predictions}{
 
-\code{predict()} returns one value per observation, or per row of \code{newdata}. The
+\code{predict()} returns one value per observation used, or per row of \code{newdata}. The
 meaning of \code{type} is the same in both cases. \eqn{E(C)}{E(C)} is the mean of
 the count distribution without zero inflation: \eqn{\mu}{mu} for an
 observation that is not truncated, and the sum

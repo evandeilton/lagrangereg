@@ -5,7 +5,9 @@
   truncated form for underdispersion.
 * `qpdreg()`: quasi-Polya type II, quasi-binomial type II, beta-binomial and
   binomial regression for bounded counts.
-* `lagrangereg()`: common entry point for both.
+* `lagrangereg()`: common entry point for both, with `update()` support.
+* All submodels of a fit share one model frame: `subset` and `na.action`,
+  including `na.exclude`, select the same rows for all of them.
 * Standard S3 methods, `lrtest()`, randomized quantile residuals, `wormplot()`,
   `local.influence()` and `scoring.rules()`.
 * `predict()` and `scoring.rules()` accept new data, with offsets, factor levels

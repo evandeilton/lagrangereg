@@ -66,8 +66,9 @@
 #' In QPD-II the parameter \eqn{r}{r} is constant, \eqn{r = \eta_r}{r = eta_r}
 #' with `link.r = "identity"` and \eqn{r = e^{\eta_r}}{r = exp(eta_r)} with
 #' `link.r = "log"`. Beta-binomial always uses the log link for \eqn{r}{r}, so
-#' that its coefficient `r:(Intercept)` is \eqn{\log r}{log r}; `link.r`,
-#' `link.s` and `formula.s` do not apply to it or to the binomial.
+#' that its coefficient `r:(Intercept)` is \eqn{\log r}{log r}. `link.r`,
+#' `link.s` and `formula.s` do not apply to it or to the binomial; a `formula.s`
+#' with covariates is then ignored with a warning.
 #'
 #' ## Symmetry in (s, r)
 #' The parameters \eqn{(s, r)}{(s, r)} and \eqn{(s + r, -r)}{(s + r, -r)} give
@@ -93,21 +94,37 @@
 #' global maximum is found.
 #'
 #' ## Data
-#' Rows with zero trials have no effect on the fit and are not counted in
-#' `nobs`, as in [stats::glm()]. Non-integer counts are truncated toward zero
-#' without a warning. The variables of `formula.s` are taken from `data`; a
-#' missing value in a variable that appears only there gives an error. Predictors of \eqn{s}{s} and \eqn{r}{r} on a log-type link
-#' are restricted to \eqn{[-10^5, 30]}{[-1e5, 30]}. There is no zero inflation.
+#' The response is a two-column matrix of non-negative integers, successes and
+#' failures, up to a relative rounding error of 1e-7; other values are an error,
+#' where [stats::glm()] gives a warning for non-integer counts. Proportions with
+#' weights are not supported. Rows with zero trials have no effect on the fit and
+#' are not counted in `nobs`, as in [stats::glm()].
+#'
+#' Both submodels share one model frame, so that `subset` and `na.action` select
+#' the same rows for them: a missing value in any variable of either formula
+#' removes the row. With `na.action = na.exclude`, [fitted()], [residuals()] and
+#' [predict()] return `NA` for the removed rows. Unused factor levels are dropped.
+#' As in [stats::glm()], data-dependent bases such as [stats::poly()] and
+#' `splines::ns()` are computed before `subset` is applied.
+#'
+#' Each design matrix must be finite and of full column rank in the rows with
+#' trials. A column that is a linear combination of others gives an error with its
+#' name, where [stats::glm()] reports an `NA` coefficient.
+#'
+#' Predictors of \eqn{s}{s} and \eqn{r}{r} on a log-type link are restricted to
+#' \eqn{[-10^5, 30]}{[-1e5, 30]}. There is no zero inflation.
 #'
 #' @param formula Two-sided formula `cbind(successes, failures) ~ ...` of the
-#'   mean proportion submodel.
+#'   mean proportion submodel. It may contain [stats::offset()] terms.
 #' @param formula.s One-sided formula of the submodel of \eqn{s}{s} (default
-#'   `~ 1`).
-#' @param data Data frame containing the variables in the model. Optional, but
-#'   required when `formula.s` has variables that are not in `formula`.
+#'   `~ 1`), without [stats::offset()] terms.
+#' @param data Optional data frame, list or environment with the variables of
+#'   both formulas. Variables that are not in `data` are taken from the
+#'   environment of their formula.
 #' @param subset Optional subset specification.
-#' @param na.action Function applied to the model frame of `formula` when the
-#'   data contain `NA`s.
+#' @param na.action Function applied to the model frame of both formulas when the
+#'   data contain `NA`s. The default is the `na.action` setting of [options()],
+#'   as in [stats::glm()].
 #' @param offset Optional numeric offset of the mean linear predictor.
 #' @param family One of `"QBD2"` (default), `"QPD2"`, `"BetaBinomial"` or
 #'   `"Binomial"`.
@@ -119,7 +136,8 @@
 #'   `"log"`.
 #' @param tau Positive sharpness parameter of the `"softmin"` link (default
 #'   20).
-#' @param control Control list created by [lagrangereg.control()].
+#' @param control Control list created by [lagrangereg.control()], or a list of
+#'   its arguments.
 #' @param ... Arguments of [lagrangereg.control()], which override those in
 #'   `control`. Other arguments are an error.
 #'
@@ -154,7 +172,10 @@
 #'   `NULL`).}
 #' \item{y, size, X, Z.s, offset}{successes, trials, design matrices and
 #'   offset.}
-#' \item{terms, formula, formula.s, model}{terms, formulas and model frame.}
+#' \item{terms, formula, formula.s, model}{terms of the mean submodel, formulas,
+#'   and model frame with the variables of both submodels.}
+#' \item{na.action}{information on the rows removed for missing values, or
+#'   `NULL`.}
 #' \item{design}{list with the terms, factor levels and contrasts of the
 #'   submodels, used for new data.}
 #' \item{control}{the control list used.}
@@ -244,45 +265,55 @@ qpdreg <- function(formula,
                    control = lagrangereg.control(),
                    ...) {
   cl <- match.call()
+  caller <- parent.frame()
   family <- match.arg(family)
   link <- match.arg(link)
   link.s <- match.arg(link.s)
   link.r <- match.arg(link.r)
   control <- merge_control(control, list(...))
 
-  if (missing(data)) data <- environment(formula)
-  mf_call <- match.call(expand.dots = FALSE)
-  m_idx <- match(c("formula", "data", "subset", "na.action", "offset"), names(mf_call), 0L)
-  mf_call <- mf_call[c(1L, m_idx)]
-  mf_call[[1L]] <- quote(stats::model.frame)
-  mf <- eval(mf_call, parent.frame())
-
-  resp <- model.response(mf)
-  if (!is.matrix(resp) || ncol(resp) != 2L) {
-    stop("Response must be specified as cbind(successes, failures).")
+  if (!is.numeric(tau) || length(tau) != 1L || !is.finite(tau) || tau <= 0) {
+    stop("`tau` must be a positive number.", call. = FALSE)
   }
-  y <- as.integer(resp[, 1L])
-  size <- as.integer(resp[, 1L] + resp[, 2L])
+  formula <- stats::as.formula(formula, caller)
+  # The default is a formula of this function, whose environment need not be stored in the fit
+  if (missing(formula.s)) environment(formula.s) <- environment(formula)
+  formula.s <- stats::as.formula(formula.s, caller)
+  use_s <- family %in% c("QBD2", "QPD2") || is_one(formula.s)
+  if (!use_s) {
+    warning("`formula.s` does not apply to family = \"", family, "\" and is ignored.", call. = FALSE)
+  }
+
+  joint <- joint_frame(cl, caller, formula, list(formula.s = if (use_s) formula.s else ~ 1),
+                       if (missing(data)) NULL else data)
+  mf <- joint$frame
+  # The stored formula has the variables in place of `.`, as formula() of a glm, for update()
+  if ("." %in% all.vars(formula)) formula <- stats::formula(terms(mf))
+
+  resp <- bounded_response(mf)
+  y <- resp$y
+  size <- resp$size
   X <- model.matrix(terms(mf), mf)
   m <- length(y)
   px <- ncol(X)
+  off <- frame_offset(mf)
 
-  off <- model.offset(mf)
-  if (is.null(off)) off <- rep(0.0, m) else off <- as.double(off)
-
-  des_s <- submodel_design(formula.s, if (is.data.frame(data)) data[rownames(mf), , drop = FALSE] else mf)
+  des_s <- joint$designs$formula.s
   Z_s <- des_s$matrix
   ps <- ncol(Z_s)
+
+  # Rows without trials do not enter the likelihood
+  has_trials <- size > 0L
+  if (!any(has_trials)) stop("All observations have zero trials.")
+  check_design(X, "formula", has_trials)
+  check_design(Z_s, "formula.s", has_trials)
 
   link_code <- switch(link, logit = 0L, probit = 1L, cloglog = 2L, cauchit = 3L)
   link_s_code <- switch(link.s, softmin = 0L, poly = 1L, identity = 2L, log = 3L)
   link_r_code <- switch(link.r, identity = 0L, log = 1L)
 
-  has_trials <- size > 0L
-  if (!any(has_trials)) stop("All observations have zero trials.")
-
   # Stage 1 initialization: Binomial GLM + empirical extra-binomial ratio
-  bin_fit <- glm.fit(X, resp, offset = off, family = binomial(link = link))
+  bin_fit <- glm.fit(X, cbind(y, size - y), offset = off, family = binomial(link = link))
   beta0 <- unname(coef(bin_fit))
   beta0[is.na(beta0)] <- 0.0
   p0 <- pmin(pmax(bin_fit$fitted.values, 1e-4), 1 - 1e-4)
@@ -529,6 +560,7 @@ qpdreg <- function(formula,
     formula = formula,
     formula.s = formula.s,
     model = mf,
+    na.action = attr(mf, "na.action"),
     control = control
   ), class = c("qpdreg", "lagrangereg"))
   out$vcov <- covariance(out, control$vcov.type)

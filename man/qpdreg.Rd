@@ -22,18 +22,20 @@ qpdreg(
 }
 \arguments{
 \item{formula}{Two-sided formula \code{cbind(successes, failures) ~ ...} of the
-mean proportion submodel.}
+mean proportion submodel. It may contain \code{\link[stats:offset]{stats::offset()}} terms.}
 
 \item{formula.s}{One-sided formula of the submodel of \eqn{s}{s} (default
-\code{~ 1}).}
+\code{~ 1}), without \code{\link[stats:offset]{stats::offset()}} terms.}
 
-\item{data}{Data frame containing the variables in the model. Optional, but
-required when \code{formula.s} has variables that are not in \code{formula}.}
+\item{data}{Optional data frame, list or environment with the variables of
+both formulas. Variables that are not in \code{data} are taken from the
+environment of their formula.}
 
 \item{subset}{Optional subset specification.}
 
-\item{na.action}{Function applied to the model frame of \code{formula} when the
-data contain \code{NA}s.}
+\item{na.action}{Function applied to the model frame of both formulas when the
+data contain \code{NA}s. The default is the \code{na.action} setting of \code{\link[=options]{options()}},
+as in \code{\link[stats:glm]{stats::glm()}}.}
 
 \item{offset}{Optional numeric offset of the mean linear predictor.}
 
@@ -52,7 +54,8 @@ or \code{"cauchit"}.}
 \item{tau}{Positive sharpness parameter of the \code{"softmin"} link (default
 20).}
 
-\item{control}{Control list created by \code{\link[=lagrangereg.control]{lagrangereg.control()}}.}
+\item{control}{Control list created by \code{\link[=lagrangereg.control]{lagrangereg.control()}}, or a list of
+its arguments.}
 
 \item{...}{Arguments of \code{\link[=lagrangereg.control]{lagrangereg.control()}}, which override those in
 \code{control}. Other arguments are an error.}
@@ -88,7 +91,10 @@ rows without trials.}
 \code{NULL}).}
 \item{y, size, X, Z.s, offset}{successes, trials, design matrices and
 offset.}
-\item{terms, formula, formula.s, model}{terms, formulas and model frame.}
+\item{terms, formula, formula.s, model}{terms of the mean submodel, formulas,
+and model frame with the variables of both submodels.}
+\item{na.action}{information on the rows removed for missing values, or
+\code{NULL}.}
 \item{design}{list with the terms, factor levels and contrasts of the
 submodels, used for new data.}
 \item{control}{the control list used.}
@@ -165,8 +171,9 @@ conditions above.}
 In QPD-II the parameter \eqn{r}{r} is constant, \eqn{r = \eta_r}{r = eta_r}
 with \code{link.r = "identity"} and \eqn{r = e^{\eta_r}}{r = exp(eta_r)} with
 \code{link.r = "log"}. Beta-binomial always uses the log link for \eqn{r}{r}, so
-that its coefficient \code{r:(Intercept)} is \eqn{\log r}{log r}; \code{link.r},
-\code{link.s} and \code{formula.s} do not apply to it or to the binomial.
+that its coefficient \code{r:(Intercept)} is \eqn{\log r}{log r}. \code{link.r},
+\code{link.s} and \code{formula.s} do not apply to it or to the binomial; a \code{formula.s}
+with covariates is then ignored with a warning.
 }
 
 \subsection{Symmetry in (s, r)}{
@@ -198,11 +205,25 @@ global maximum is found.
 
 \subsection{Data}{
 
-Rows with zero trials have no effect on the fit and are not counted in
-\code{nobs}, as in \code{\link[stats:glm]{stats::glm()}}. Non-integer counts are truncated toward zero
-without a warning. The variables of \code{formula.s} are taken from \code{data}; a
-missing value in a variable that appears only there gives an error. Predictors of \eqn{s}{s} and \eqn{r}{r} on a log-type link
-are restricted to \eqn{[-10^5, 30]}{[-1e5, 30]}. There is no zero inflation.
+The response is a two-column matrix of non-negative integers, successes and
+failures, up to a relative rounding error of 1e-7; other values are an error,
+where \code{\link[stats:glm]{stats::glm()}} gives a warning for non-integer counts. Proportions with
+weights are not supported. Rows with zero trials have no effect on the fit and
+are not counted in \code{nobs}, as in \code{\link[stats:glm]{stats::glm()}}.
+
+Both submodels share one model frame, so that \code{subset} and \code{na.action} select
+the same rows for them: a missing value in any variable of either formula
+removes the row. With \code{na.action = na.exclude}, \code{\link[=fitted]{fitted()}}, \code{\link[=residuals]{residuals()}} and
+\code{\link[=predict]{predict()}} return \code{NA} for the removed rows. Unused factor levels are dropped.
+As in \code{\link[stats:glm]{stats::glm()}}, data-dependent bases such as \code{\link[stats:poly]{stats::poly()}} and
+\code{splines::ns()} are computed before \code{subset} is applied.
+
+Each design matrix must be finite and of full column rank in the rows with
+trials. A column that is a linear combination of others gives an error with its
+name, where \code{\link[stats:glm]{stats::glm()}} reports an \code{NA} coefficient.
+
+Predictors of \eqn{s}{s} and \eqn{r}{r} on a log-type link are restricted to
+\eqn{[-10^5, 30]}{[-1e5, 30]}. There is no zero inflation.
 }
 }
 \examples{

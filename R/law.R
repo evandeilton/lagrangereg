@@ -1,26 +1,7 @@
 # Internal helpers for the distribution of each observation: designs of new data, parameters,
 # means and variances. fitted(), predict(), residuals() and scoring.rules() share them.
 
-# Design matrix of a submodel, with the terms, levels and contrasts that rebuild it for new data
-submodel_design <- function(formula, data) {
-  main <- attr(data, "terms")
-  if (is.null(main)) {
-    mf <- model.frame(formula, data)
-    tt <- terms(mf)
-  } else {
-    # `data` is the model frame of the mean submodel, whose columns are already evaluated
-    mf <- data
-    tt <- terms(formula, data = data)
-    labels <- function(v) vapply(as.list(v)[-1L], function(e) paste(deparse(e), collapse = ""), "")
-    pos <- match(labels(attr(tt, "variables")), labels(attr(main, "variables")))
-    if (!anyNA(pos)) {
-      attr(tt, "predvars") <- as.call(c(quote(list), as.list(attr(main, "predvars"))[-1L][pos]))
-      attr(tt, "dataClasses") <- attr(main, "dataClasses")[pos]
-    }
-  }
-  design_info(model.matrix(tt, mf), tt, mf)
-}
-
+# Design matrix of a submodel with the terms, levels and contrasts that rebuild it for new data
 design_info <- function(M, tt, mf) {
   list(matrix = M, info = list(terms = tt, xlevels = stats::.getXlevels(tt, mf),
                                contrasts = attr(M, "contrasts")))

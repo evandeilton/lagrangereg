@@ -15,7 +15,8 @@ lagrangereg(
 \item{formula}{Model formula of the mean submodel, with a
 \code{cbind(successes, failures)} response for bounded counts.}
 
-\item{data}{Data frame containing the variables. It is required.}
+\item{data}{Optional data frame, list or environment with the variables, as
+in \code{\link[=lkdreg]{lkdreg()}} and \code{\link[=qpdreg]{qpdreg()}}.}
 
 \item{family}{Family name (default \code{"QBD2"}, for bounded counts).}
 
@@ -32,11 +33,10 @@ counts (\code{"LKD"}, \code{"GPD"}, \code{"NB1"}, \code{"Poisson"}).
 }
 \details{
 The models, links and estimation are described in \code{\link[=lkdreg]{lkdreg()}} and
-\code{\link[=qpdreg]{qpdreg()}}. The component \code{call} of the result is the internal call of the
-fitting function, so that \code{\link[stats:update]{stats::update()}} does not apply to it. The
-arguments \code{subset} and \code{offset} cannot be passed through \code{...}; an offset can
-be given as an \code{\link[stats:offset]{stats::offset()}} term. Call \code{\link[=lkdreg]{lkdreg()}} or \code{\link[=qpdreg]{qpdreg()}}
-directly when these are needed.
+\code{\link[=qpdreg]{qpdreg()}}. The arguments are passed on as written and evaluated in the
+environment of the caller, so that \code{subset}, \code{na.action} and \code{offset} work as
+in these functions. The component \code{call} of the result is the call of
+\code{lagrangereg()}, and \code{\link[stats:update]{stats::update()}} applies to it.
 }
 \examples{
 set.seed(1)
@@ -44,6 +44,7 @@ y <- rnbinom(100, mu = 3, size = 2)
 fit <- lagrangereg(y ~ 1, data = data.frame(y = y), family = "GPD")
 class(fit)
 c(code = fit$convergence, logLik = fit$logLik)
+update(fit, family = "NB1")$logLik
 
 # Rabbit fetus data (Paul, 1982)
 if (requireNamespace("aod", quietly = TRUE)) {

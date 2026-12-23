@@ -146,6 +146,8 @@ constant_coef <- function(M) {
 
 # Control list updated with the control arguments given in `...`; other arguments are an error
 merge_control <- function(control, dots) {
+  # A plain list may hold only some of the control parameters
+  if (!inherits(control, "lagrangereg.control")) control <- do.call(lagrangereg.control, as.list(control))
   if (!length(dots)) return(control)
   known <- names(formals(lagrangereg.control))
   nm <- names(dots)

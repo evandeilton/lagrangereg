@@ -24,19 +24,22 @@ lkdreg(
 \code{\link[stats:offset]{stats::offset()}} terms.}
 
 \item{formula.phi}{One-sided formula of the dispersion submodel (default
-\code{~ 1}). Not used by \code{"Poisson"}.}
+\code{~ 1}), without \code{\link[stats:offset]{stats::offset()}} terms. It does not apply to \code{"Poisson"},
+which ignores it with a warning.}
 
 \item{formula.zi}{Optional one-sided formula of the logit zero-inflation
-submodel (default \code{NULL}, no zero inflation).}
+submodel, without \code{\link[stats:offset]{stats::offset()}} terms (default \code{NULL}, no zero
+inflation).}
 
-\item{data}{Data frame containing the variables in the model. Optional, but
-required when \code{formula.phi} or \code{formula.zi} has variables that are not in
-\code{formula}.}
+\item{data}{Optional data frame, list or environment with the variables of
+all formulas. Variables that are not in \code{data} are taken from the
+environment of their formula.}
 
 \item{subset}{Optional subset specification.}
 
-\item{na.action}{Function applied to the model frame of \code{formula} when the
-data contain \code{NA}s.}
+\item{na.action}{Function applied to the model frame of all formulas when the
+data contain \code{NA}s. The default is the \code{na.action} setting of \code{\link[=options]{options()}},
+as in \code{\link[stats:glm]{stats::glm()}}.}
 
 \item{offset}{Optional numeric offset of the log-mean linear predictor.}
 
@@ -48,7 +51,8 @@ data contain \code{NA}s.}
 \item{t.cap}{Optional positive integer, an upper limit of the support; \code{NULL}
 (default) for none.}
 
-\item{control}{Control list created by \code{\link[=lagrangereg.control]{lagrangereg.control()}}.}
+\item{control}{Control list created by \code{\link[=lagrangereg.control]{lagrangereg.control()}}, or a list of
+its arguments.}
 
 \item{...}{Arguments of \code{\link[=lagrangereg.control]{lagrangereg.control()}}, which override those in
 \code{control}. Other arguments are an error.}
@@ -81,7 +85,7 @@ distribution has a finite support.}
 otherwise.}
 \item{linear.predictors}{\eqn{\log \mu_i}{log mu_i}, including the offset.}
 \item{logLik, AIC, BIC}{maximized log-likelihood and information criteria.}
-\item{df, nobs}{number of parameters and of observations.}
+\item{df, nobs}{number of parameters and of observations used.}
 \item{iterations}{integer, iterations of the run that gave the solution.}
 \item{convergence, message}{code (0 to 7) and its description; see
 \code{\link[=lagrangereg.control]{lagrangereg.control()}}.}
@@ -90,8 +94,10 @@ otherwise.}
 (parameters held fixed in the inversion), and \code{wall.curvature} (matrix, or
 \code{NULL}).}
 \item{y, X, Z.phi, V.zi, offset}{response, design matrices and offset.}
-\item{terms, formula, formula.phi, formula.zi, model}{terms, formulas and
-model frame.}
+\item{terms, formula, formula.phi, formula.zi, model}{terms of the mean
+submodel, formulas, and model frame with the variables of all submodels.}
+\item{na.action}{information on the rows removed for missing values, or
+\code{NULL}.}
 \item{design}{list with the terms, factor levels and contrasts of the
 submodels, used for new data.}
 \item{control}{the control list used.}
@@ -234,10 +240,20 @@ log-likelihood is the one-sided limit.
 
 \subsection{Data}{
 
-The response must hold non-negative integers; non-integer values are
-truncated toward zero without a warning. The variables of \code{formula.phi}
-and \code{formula.zi} are taken from \code{data}; a missing value in a variable that
-appears only in these formulas gives an error.
+The response must hold non-negative integers, up to a relative rounding error
+of 1e-7; other values are an error, where \code{\link[stats:glm]{stats::glm()}} gives a warning for
+non-integer counts.
+
+All submodels share one model frame, so that \code{subset} and \code{na.action} select
+the same rows for all of them: a missing value in any variable of any formula
+removes the row. With \code{na.action = na.exclude}, \code{\link[=fitted]{fitted()}}, \code{\link[=residuals]{residuals()}} and
+\code{\link[=predict]{predict()}} return \code{NA} for the removed rows. Unused factor levels are dropped.
+As in \code{\link[stats:glm]{stats::glm()}}, data-dependent bases such as \code{\link[stats:poly]{stats::poly()}} and
+\code{splines::ns()} are computed before \code{subset} is applied.
+
+Each design matrix must be finite and of full column rank in the rows used. A
+column that is a linear combination of others gives an error with its name,
+where \code{\link[stats:glm]{stats::glm()}} reports an \code{NA} coefficient.
 }
 }
 \examples{
