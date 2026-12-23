@@ -77,7 +77,7 @@ test_that("moments of distributions with a large support agree with enumeration"
   law <- lkd_law_cpp(mu, c(0.7, 0.9), c(0, 0), c(TRUE, TRUE), -1L)
   for (i in 1:2) {
     x <- 0:min(law$last[i], 8000)
-    lp <- lagrangedist::dlkd(x, mu[i], c(0.7, 0.9)[i], log = TRUE)
+    lp <- lagrangedist::dlkd(x, mu[i], c(0.7, 0.9)[i], log = TRUE, truncate = TRUE)
     p <- exp(lp - max(lp))
     p <- p / sum(p)
     m <- sum(x * p)
