@@ -1063,8 +1063,9 @@ inline void check_supremum(Fit& f) {
 }
 
 // Parameters with a loading on the flat or unbounded directions, and a minimal set whose removal
-// leaves a nonsingular information matrix (Gaussian elimination with full pivoting)
-inline void split_affected(const Fit& f, arma::uvec& affected, arma::uvec& dropped) {
+// leaves a nonsingular information matrix (Gaussian elimination with full pivoting).
+// With `first >= 0` that parameter is the first one removed when it is affected.
+inline void split_affected(const Fit& f, arma::uvec& affected, arma::uvec& dropped, int first = -1) {
   const arma::uword p = f.par.n_elem;
   affected.zeros(p);
   dropped.zeros(p);
@@ -1076,9 +1077,13 @@ inline void split_affected(const Fit& f, arma::uvec& affected, arma::uvec& dropp
     affected.elem(arma::find(arma::abs(V.col(j)) > cut)).ones();
     if (mx > 0.0) V.col(j) /= mx;
   }
+  const bool forced = first >= 0 && static_cast<arma::uword>(first) < p && affected[first] == 1;
   for (arma::uword k = 0; k < V.n_cols; ++k) {
     const arma::mat rest = arma::abs(V.tail_cols(V.n_cols - k));
-    const arma::uword at = rest.index_max(), i = at % p, j = at / p;
+    arma::uword at = rest.index_max();
+    // The forced pivot takes the column where that parameter loads most
+    if (k == 0 && forced) at = rest.row(first).index_max() * p + first;
+    const arma::uword i = at % p, j = at / p;
     if (!(rest(i, j) > 1e-10)) break;
     dropped[i] = 1;
     affected[i] = 1;

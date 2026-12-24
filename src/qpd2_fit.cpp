@@ -572,16 +572,20 @@ List qpd2_fit_cpp(const arma::vec& par_init,
                                      tau, 2, compute_fisher || check_fold);
   const bool ok = f.code != ltr::BADSTART && fin.valid;
 
+  // In QPD-II, r is the coordinate removed first on a flat direction of an interior point (see below)
+  const int fold = model_code == 3 ? static_cast<int>(npar) - 1 : -1;
   arma::uvec affected, dropped;
-  ltr::split_affected(f, affected, dropped);
+  ltr::split_affected(f, affected, dropped, f.code == ltr::FLAT ? fold : -1);
   if (ok && check_fold) {
     const arma::mat null = qpd2_null_directions(fin.fisher, dropped);
     if (null.n_cols > 0) {
       ltr::Fit g = f;
       g.code = ltr::FLAT;
       g.dir = null;
+      // At fixed s + r / 2 the likelihood is even in r, so r is the coordinate removed:
+      // the information left is that of the model with r = 0
       arma::uvec a2, d2;
-      ltr::split_affected(g, a2, d2);
+      ltr::split_affected(g, a2, d2, fold);
       affected = arma::max(affected, a2);
       dropped = arma::max(dropped, d2);
       f.code = ltr::FLAT;

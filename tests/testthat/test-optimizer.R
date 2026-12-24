@@ -134,6 +134,20 @@ test_that("a maximum at a support change has code 5 and no standard errors", {
   expect_true(all(is.na(vcov(f))))
 })
 
+test_that("QPD-II at r = 0 has the standard errors of the QBD-II fit", {
+  # r is the coordinate removed, so the information left is that of the model with r = 0
+  for (seed in c(1, 4, 6, 7, 8)) {
+    d <- sim_dgp2(seed)
+    u <- qpdreg(cbind(y, f) ~ x1 + x2, data = d, family = "QPD2",
+                link.s = "identity", link.r = "identity")
+    q <- qpdreg(cbind(y, f) ~ x1 + x2, data = d, family = "QBD2", link.s = "identity")
+    expect_equal(u$convergence, 6L)
+    expect_equal(which(u$wald$dropped), 5L)
+    expect_equal(unname(sqrt(diag(vcov(u)))[1:3]), unname(sqrt(diag(vcov(q)))[1:3]),
+                 tolerance = 1e-8)
+  }
+})
+
 test_that("QPD-II at r = 0 with identity links has code 6", {
   codes <- integer(0)
   for (seed in 1:8) {
