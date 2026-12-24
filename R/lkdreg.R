@@ -114,16 +114,42 @@
 #'   \item GPD within LKD, NB1 within LKD with constant dispersion, and Poisson
 #'     within all families.
 #' }
-#' This does not imply that the global maximum is found.
+#' In the truncated regime, support changes separate many local maxima in small
+#' samples. For total counts up to 1000, the search continues from the best point
+#' with starts one standard error away along the least determined direction and, for
+#' LKD, further towards \eqn{\beta = 1}{beta = 1}. For larger totals it continues
+#' only from a maximum at a support change, for at most twice the iterations already
+#' used. This does not imply that the global maximum is found.
+#'
+#' For counts up to 2 the log-likelihood of the truncated LKD can increase all the
+#' way to \eqn{\beta \to 1}{beta -> 1}. With \eqn{\varepsilon = \sqrt{1 - \beta}}{e = sqrt(1 - beta)},
+#' \eqn{\mu = 2 u \varepsilon}{mu = 2 u e} and
+#' \eqn{\phi = 4 \varepsilon^2 (1 + 2 k \varepsilon)}{phi = 4 e^2 (1 + 2 k e)}, the
+#' law tends to the one on \eqn{\{0, 1, 2\}}{{0, 1, 2}} with
+#' \eqn{P(1) / P(0) = u} and \eqn{P(2) / P(1) = \max(u + k, 0) / 2}{P(2) / P(1) = max(u + k, 0) / 2}.
+#' The maximum of this limit law is computed too. When it is above every maximum
+#' found at a finite `eta.beta`, the fit has convergence code 7 with
+#' `at.bound = TRUE`: `logLik` approaches a supremum that is not attained, and
+#' `eta.beta`, the dispersion coefficients and the mean intercept have no finite
+#' estimate and no standard error. The probabilities and fitted means are those of
+#' the limit law. `logLik` is the log-likelihood at `eta.beta = 30`, slightly
+#' below the supremum, and the coefficients reproduce it only at full precision:
+#' rounded values of coefficients at a bound do not define the same law.
 #'
 #' The predictors are restricted to \eqn{[-300, 30]}{[-300, 30]} for
 #' \eqn{\log \mu}{log mu} and for the NB1 dispersion, \eqn{[-30, 30]}{[-30, 30]}
 #' for \eqn{\log \phi}{log phi} and `eta.beta`, and \eqn{[-10^5, 10^5]}{[-1e5, 1e5]}
 #' for the inflation part.
 #'
-#' The end of the support of the truncated model is computed with a relative
-#' tolerance of 1e-12, so at a parameter value where the support size changes the
-#' log-likelihood is the one-sided limit.
+#' With `regime = "auto"` an observation has the truncated distribution exactly
+#' when \eqn{\phi < \phi_{\min}(\beta)}{phi < phi_min(beta)}, and a count
+#' \eqn{m \ge 2}{m >= 2} is in its support when
+#' \eqn{m \le \mu}{m <= mu} or
+#' \eqn{\phi > (1 - \beta)[(m - \mu)/\{\beta + (1 - \beta) m\}]^2}{phi > (1 - beta) [(m - mu)/(beta + (1 - beta) m)]^2}.
+#' Both comparisons are exact for the values of the parameters in double
+#' precision. The log-likelihood is continuous where a count enters the support,
+#' with a kink for \eqn{\beta > 0}{beta > 0} and, at \eqn{\beta = 0}{beta = 0},
+#' for \eqn{m = 2}{m = 2}.
 #'
 #' ## Data
 #' The response must hold non-negative integers, up to a relative rounding error
@@ -199,6 +225,9 @@
 #' \item{iterations}{integer, iterations of the run that gave the solution.}
 #' \item{convergence, message}{code (0 to 7) and its description; see
 #'   [lagrangereg.control()].}
+#' \item{at.bound}{logical, `TRUE` when a linear predictor is held at its numerical
+#'   bound (code 7): the fit is that of the limiting law, such as the GPD when
+#'   `eta.beta` is at its lower bound.}
 #' \item{wald}{list used for the covariance matrix: `code`, logical vectors
 #'   `affected` (parameters with undefined standard error) and `dropped`
 #'   (parameters held fixed in the inversion), and `wall.curvature` (matrix, or
@@ -370,6 +399,7 @@ lkdreg <- function(formula,
   # A model is given by its family, the use of the covariates of phi (z), the inflation part
   # (v: 0 none, 1 constant, 2 with covariates) and the regime. Each model starts from the
   # solutions of its submodels, so its log-likelihood is never below theirs.
+  const_x <- constant_coef(X)
   const_z <- constant_coef(Z_phi)
   const_v <- if (has_zi) constant_coef(V_zi) else NULL
   one <- matrix(1.0, n, 1L)
@@ -403,18 +433,18 @@ lkdreg <- function(formula,
     out
   }
 
-  engine <- function(m) {
+  engine <- function(m, limit = -Inf) {
     Z <- if (m$z) Z_phi else one
     V <- if (m$v == 2L) V_zi else one
     nc <- px + if (m$fam == "Poisson") 0L else ncol(Z) + (m$fam == "LKD")
     code <- switch(m$fam, Poisson = 0L, GPD = 1L, NB1 = 2L, LKD = 3L)
     reg <- switch(m$regime, auto = 0L, full = 1L, truncated = 2L)
     # EM iterations help only when the inflation part was not fitted jointly with the counts
-    function(par, maxit = control$maxit, warm = FALSE) {
+    function(par, maxit = control$maxit, warm = FALSE, known = -Inf) {
       em <- if (!warm && maxit > 0L && isTRUE(attr(par, "em"))) 2L else 0L
       if (m$v == 0L) {
         lkd_fit_cpp(par, y, X, Z, off, code, reg, tc,
-                    maxit, control$reltol, control$gradtol, control$trace)
+                    maxit, control$reltol, control$gradtol, control$trace, limit, known)
       } else {
         zilkd_fit_cpp(par[seq_len(nc)], par[-seq_len(nc)], y, X, Z, V, off, code, reg, tc,
                       maxit, control$reltol, control$gradtol, em, control$trace)
@@ -543,8 +573,42 @@ lkdreg <- function(formula,
       starts <- list(gamma0)
       nested <- list(rep(0.0, px))
     }
-    best_fit(starts, nested, engine(m), screen = if (m$regime == "full") 0L else 6L,
-             quick = sum(y) > 1000)
+    # Truncated LKD laws with support {0, 1, 2} have a limit as beta -> 1
+    limit <- NULL
+    Z <- if (m$z) Z_phi else one
+    has_limit <- m$fam == "LKD" && m$regime != "full" && is.null(t.cap) && m$v == 0L &&
+      !is.null(up) && !is.null(const_x) && max(y) == 2
+    if (has_limit) {
+      limit <- limit_maximum(lapply(starts, as.vector), y, X, Z, off, rep_len(up, ncol(Z)), control)
+    }
+    onward <- NULL
+    if (m$regime != "full" && is.null(t.cap) && m$v == 0L && m$fam %in% c("GPD", "LKD")) {
+      onward <- function(fit) {
+        # Without truncated laws the log-likelihood is smooth
+        d <- fit$par[px + seq_len(if (m$z) pphi else 1L)]
+        phi <- exp(if (m$z) as.vector(Z_phi %*% d) else d)
+        beta <- if (m$fam == "LKD") plogis(fit$par[length(fit$par)]) else 0.0
+        if (!any(lkd_truncated_cpp(phi, rep(beta, length(phi))))) return(list())
+        out <- truncated_starts(fit)
+        eta <- fit$par[length(fit$par)]
+        if (has_limit && sum(y) <= 1000 && eta > 0.0 && eta < 27.0) {
+          # Next maximum along the curve log(mu) + s / 2, log(phi) + s, s = log(1 - beta)
+          s <- log1p(exp(eta)) - log1p(exp(eta + 3.0))
+          out <- c(out, list(as.vector(fit$par) + c(const_x * s / 2, rep_len(up, ncol(Z)) * s, 3.0)))
+        }
+        out
+      }
+    }
+    run <- engine(m, if (is.null(limit)) -Inf else limit$ll)
+    fit <- best_fit(starts, nested, run, screen = if (m$regime == "full") 0L else 6L,
+                    quick = sum(y) > 1000, onward = onward)
+    if (has_limit) {
+      limit <- limit_maximum(list(as.vector(fit$par)), y, X, Z, off, rep_len(up, ncol(Z)), control, limit)
+      free <- engine(m)
+      fit <- prefer_limit(fit, limit, function(p, maxit) if (is.null(maxit)) free(p) else free(p, maxit = maxit),
+                          px, rep_len(up, ncol(Z)), const_x)
+    }
+    fit
   }
 
   fit <- solve_model(list(fam = family, z = family != "Poisson" && pphi > 1L,
@@ -629,6 +693,7 @@ lkdreg <- function(formula,
     iterations = fit$iterations,
     convergence = fit$convergence,
     message = convergence_message(fit$convergence, fit$at.bound),
+    at.bound = isTRUE(fit$at.bound),
     wald = wald,
     y = y,
     X = X,

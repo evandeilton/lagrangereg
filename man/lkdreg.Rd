@@ -89,6 +89,9 @@ otherwise.}
 \item{iterations}{integer, iterations of the run that gave the solution.}
 \item{convergence, message}{code (0 to 7) and its description; see
 \code{\link[=lagrangereg.control]{lagrangereg.control()}}.}
+\item{at.bound}{logical, \code{TRUE} when a linear predictor is held at its numerical
+bound (code 7): the fit is that of the limiting law, such as the GPD when
+\code{eta.beta} is at its lower bound.}
 \item{wald}{list used for the covariance matrix: \code{code}, logical vectors
 \code{affected} (parameters with undefined standard error) and \code{dropped}
 (parameters held fixed in the inversion), and \code{wall.curvature} (matrix, or
@@ -226,16 +229,42 @@ without inflation (when the constant is in the span of the covariates);
 \item GPD within LKD, NB1 within LKD with constant dispersion, and Poisson
 within all families.
 }
-This does not imply that the global maximum is found.
+In the truncated regime, support changes separate many local maxima in small
+samples. For total counts up to 1000, the search continues from the best point
+with starts one standard error away along the least determined direction and, for
+LKD, further towards \eqn{\beta = 1}{beta = 1}. For larger totals it continues
+only from a maximum at a support change, for at most twice the iterations already
+used. This does not imply that the global maximum is found.
+
+For counts up to 2 the log-likelihood of the truncated LKD can increase all the
+way to \eqn{\beta \to 1}{beta -> 1}. With \eqn{\varepsilon = \sqrt{1 - \beta}}{e = sqrt(1 - beta)},
+\eqn{\mu = 2 u \varepsilon}{mu = 2 u e} and
+\eqn{\phi = 4 \varepsilon^2 (1 + 2 k \varepsilon)}{phi = 4 e^2 (1 + 2 k e)}, the
+law tends to the one on \eqn{\{0, 1, 2\}}{{0, 1, 2}} with
+\eqn{P(1) / P(0) = u} and \eqn{P(2) / P(1) = \max(u + k, 0) / 2}{P(2) / P(1) = max(u + k, 0) / 2}.
+The maximum of this limit law is computed too. When it is above every maximum
+found at a finite \code{eta.beta}, the fit has convergence code 7 with
+\code{at.bound = TRUE}: \code{logLik} approaches a supremum that is not attained, and
+\code{eta.beta}, the dispersion coefficients and the mean intercept have no finite
+estimate and no standard error. The probabilities and fitted means are those of
+the limit law. \code{logLik} is the log-likelihood at \code{eta.beta = 30}, slightly
+below the supremum, and the coefficients reproduce it only at full precision:
+rounded values of coefficients at a bound do not define the same law.
 
 The predictors are restricted to \eqn{[-300, 30]}{[-300, 30]} for
 \eqn{\log \mu}{log mu} and for the NB1 dispersion, \eqn{[-30, 30]}{[-30, 30]}
 for \eqn{\log \phi}{log phi} and \code{eta.beta}, and \eqn{[-10^5, 10^5]}{[-1e5, 1e5]}
 for the inflation part.
 
-The end of the support of the truncated model is computed with a relative
-tolerance of 1e-12, so at a parameter value where the support size changes the
-log-likelihood is the one-sided limit.
+With \code{regime = "auto"} an observation has the truncated distribution exactly
+when \eqn{\phi < \phi_{\min}(\beta)}{phi < phi_min(beta)}, and a count
+\eqn{m \ge 2}{m >= 2} is in its support when
+\eqn{m \le \mu}{m <= mu} or
+\eqn{\phi > (1 - \beta)[(m - \mu)/\{\beta + (1 - \beta) m\}]^2}{phi > (1 - beta) [(m - mu)/(beta + (1 - beta) m)]^2}.
+Both comparisons are exact for the values of the parameters in double
+precision. The log-likelihood is continuous where a count enters the support,
+with a kink for \eqn{\beta > 0}{beta > 0} and, at \eqn{\beta = 0}{beta = 0},
+for \eqn{m = 2}{m = 2}.
 }
 
 \subsection{Data}{

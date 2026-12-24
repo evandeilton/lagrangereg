@@ -15,7 +15,7 @@ lagrangereg.control(
 }
 \arguments{
 \item{maxit}{Maximum number of Newton iterations from each starting value
-(default \code{500L}).}
+(default \code{500L}); a whole number, at least 1.}
 
 \item{reltol}{Convergence tolerance on the log-likelihood scale (default
 \code{1e-10}). Iterations stop when the predicted gain, half the squared Newton
@@ -64,18 +64,23 @@ verified.}
 \code{regime = "full"}, or a face of the admissible polytope of
 \eqn{(p, s, r)} in \code{\link[=qpdreg]{qpdreg()}} with identity dispersion links.}
 \item{5}{Maximum at a support change of the truncated model, where the
-log-likelihood is not differentiable.}
-\item{6}{Stationary point with singular information. It includes QPD-II
+log-likelihood is not differentiable. The one-sided scores satisfy the
+conditions for a local maximum. The estimates are not asymptotically normal
+there, and the covariance matrix is \code{NA}.}
+\item{6}{Stationary point with singular information. Standard errors are \code{NA}
+for the parameters that change along the flat directions. It includes QPD-II
 solutions with \eqn{r = 0} under identity links, where the scores of
 \eqn{s} and \eqn{r} are proportional.}
 \item{7}{Supremum approached as a parameter runs to its limit, for example
 \code{eta.beta} to \eqn{-\infty}{-Inf} when \eqn{\beta = 0}{beta = 0}, or a
 zero-inflation intercept to \eqn{-\infty}{-Inf} when there is no
-inflation. Separated data and constant responses also have this code (or
+inflation, or \code{eta.beta} to its bound 30 when the log-likelihood increases
+as \eqn{\beta \to 1}{beta -> 1}. Codes 0, 5 and 6 are not used for a
+solution with a predictor at its bound. Separated data and constant responses also have this code (or
 code 6). A linear predictor that reaches the bound of its admissible range
-is held there while the other parameters are optimized; \code{message} tells
-whether the log-likelihood still increases across that bound, in which
-case the value is not the supremum.}
+is held there while the other parameters are optimized; the value
+reported is the log-likelihood at the bound, at or slightly below the
+supremum.}
 }
 The codes describe the solution locally; global optimality is not certified. A
 warning is given for codes 1 and 3.

@@ -51,7 +51,14 @@
 \item{digits}{Number of significant digits to print.}
 
 \item{...}{Further arguments; passed to \code{\link[stats:printCoefmat]{stats::printCoefmat()}} by the print
-method of the summary and otherwise not used.}
+method of the summary. The other methods accept the standard arguments of
+the methods for \code{lm} and \code{glm} objects, such as \code{complete} or \code{na.action},
+and ignore names that they do not know. A name close to one of the
+arguments of the method, such as \code{nwdata} for \code{newdata}, is an error, and
+so is a request for a result that is not available: \code{se.fit = TRUE} or
+\code{interval} in \code{predict()}, \code{correlation = TRUE}, \code{dispersion} or \code{vcov} in
+\code{summary()}, and \code{REML = TRUE} in \code{logLik()}. \code{vcov()} and \code{summary()}
+accept \code{vcov.type}, with the values of \code{type} in \code{vcov()}.}
 
 \item{object, x}{An object of class \code{"lagrangereg"}; for
 \code{print.summary.lagrangereg}, the value of \code{summary()}.}

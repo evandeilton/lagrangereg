@@ -66,13 +66,14 @@ count_dispersion <- function(family, eta, eta.beta, n) {
   )
 }
 
-# TRUE where the likelihood uses the truncated mass function
+# TRUE where the likelihood uses the truncated mass function. The comparison phi < phi_min(beta) is the
+# exact one of the likelihood.
 uses_truncation <- function(family, regime, t.cap, phi, beta) {
   if (regime == "full") return(rep(FALSE, length(phi)))
   if (!is.null(t.cap)) return(rep(TRUE, length(phi)))
   if (family %in% c("Poisson", "NB1")) return(rep(FALSE, length(phi)))
   if (regime == "truncated") return(rep(TRUE, length(phi)))
-  !is.na(phi) & phi < pmax(1.0 - beta, 1.0 / (1.0 - beta)) - 1e-12
+  lkd_truncated_cpp(phi, rep_len(beta, length(phi))) %in% TRUE
 }
 
 # Fitted count distributions, or those of new data: parameters, end of the support (NA when it is
@@ -117,7 +118,8 @@ count_moments <- function(family, regime, t.cap, mu, phi, beta, pi) {
   beta <- rep_len(beta, n)
   truncate <- uses_truncation(family, regime, t.cap, phi, beta)
   law <- lkd_law_cpp(mu, phi, beta, truncate, cap_code(t.cap))
-  # The non-truncated formula is not a distribution below this bound
+  # The non-truncated formula is not a distribution below phi (1 - beta) = 1. Fits on the wall itself
+  # stay inside: the logarithms, each at most 30 in size, are rounded.
   outside <- regime == "full" & family %in% c("GPD", "LKD") & !is.na(phi) & log(phi) + log1p(-beta) < -1e-9
   law$mean[outside] <- law$var[outside] <- NA_real_
   list(count.mean = law$mean, count.var = law$var, last = law$last, truncate = truncate,

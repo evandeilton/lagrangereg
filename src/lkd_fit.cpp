@@ -5,6 +5,9 @@
 #include <lagrangedist.h>
 #include "lkd_large.h"
 #include "newton_tr.h"
+#include "lkd_limit.h"
+#include <map>
+#include <memory>
 
 using namespace Rcpp;
 using namespace lagrangedist::lkd;
@@ -29,6 +32,8 @@ struct LKDData {
   const arma::vec& offset;
   const arma::vec& weights;
   int model, regime, t_cap;
+  // Last count of each observation in place of the end of its support, where positive
+  const std::vector<int>* caps = nullptr;
 
   bool has_phi() const { return model >= 1; }
   bool has_beta() const { return model == 3; }
@@ -36,6 +41,13 @@ struct LKDData {
   bool has_walls() const { return regime == 1 && (model == 1 || model == 3); }
   arma::uword pz() const { return has_phi() ? Z.n_cols : 0; }
   double phi_low() const { return model == 2 ? -kFarEta : -kMaxEta; }
+  // Poisson and NB1 have b = 0, so only a user cap truncates them
+  bool fixed_b() const { return model == 0 || model == 2; }
+  // Truncated mass function, by the exact sign of b
+  bool truncated(double phi, double beta) const {
+    if (fixed_b()) return regime != 1 && t_cap > 0;
+    return regime == 2 || (regime == 0 && (t_cap > 0 || is_truncated_orth(phi, beta)));
+  }
   arma::uword count_par() const { return X.n_cols + pz() + (has_beta() ? 1 : 0); }
 };
 
@@ -76,6 +88,7 @@ ltr::Eval eval_lkd(const arma::vec& par, const LKDData& D, int order, double mu_
   if (order >= 1) G.zeros(n, 4);
   if (order >= 2) H.zeros(n, 10);
   double ll = 0.0, round2 = 0.0;
+  lkdlarge::MomentCache laws;
 
   for (arma::uword i = 0; i < n; ++i) {
     const double wi = D.weights[i];
@@ -97,28 +110,24 @@ ltr::Eval eval_lkd(const arma::vec& par, const LKDData& D, int order, double mu_
     double c = 0.0;
     if (wall) {
       c = eta_phi[i] - softp;
+      // A point on the wall is a difference of two rounded logarithms, each at most 30 in size
       if (mu_b > 0.0 ? !(c > 0.0) : !(c >= -1e-12)) return E;
     }
-    // Poisson and NB1 have b = 0, so only a user cap truncates them
-    const bool fixed_b = D.model == 0 || D.model == 2;
-    const bool trunc = fixed_b ? (D.regime != 1 && D.t_cap > 0) : D.regime == 2 ||
-      (D.regime == 0 && (phi < phi_min_full(be) - 1e-12 || D.t_cap > 0));
-    const bool large = yi > 1000 || lkdlarge::is_large(mui, phi, be);
-    if (large || (i & 63) == 0) checkUserInterrupt();
+    const int cap = (D.caps != nullptr && (*D.caps)[i] > 0) ? (*D.caps)[i] : 0;
+    const bool trunc = cap > 0 || D.truncated(phi, be);
+    if ((i & 63) == 0) checkUserInterrupt();
+    lkdlarge::check_interrupt();
 
     double l, r[3], q[6];
     if (trunc) {
-      const TruncEval t = large ? lkdlarge::eval_trunc(yi, mui, phi, be, order, D.t_cap)
-                                : eval_trunc_orth(yi, mui, phi, be, order, D.t_cap);
+      const TruncEval t = lkdlarge::eval_trunc(yi, laws.get(mui, phi, be, order, cap > 0 ? cap : D.t_cap));
       if (!t.valid) return E;
-      E.support += t.t_used;
       l = t.ll_trunc;
       r[0] = t.g_mu; r[1] = t.g_phi; r[2] = t.g_beta;
       q[0] = t.h_mumu; q[1] = t.h_muphi; q[2] = t.h_mubeta;
       q[3] = t.h_phiphi; q[4] = t.h_phibeta; q[5] = t.h_betabeta;
     } else {
-      const ObsDerivs t = (yi > 1000) ? lkdlarge::derivs(yi, mui, phi, be, order)
-                                      : derivs_orth(yi, mui, phi, be, order);
+      const ObsDerivs t = lkdlarge::derivs(yi, Kernel(mui, phi, be, yi), order);
       if (!t.valid) return E;
       l = t.ll;
       r[0] = t.g_mu; r[1] = t.g_phi; r[2] = t.g_beta;
@@ -264,11 +273,182 @@ ltr::Options lkd_options(const LKDData& D, int maxit, double reltol, double grad
   opt.dec_tol = 10.0 * reltol;
   opt.flat_tol = 100.0 * gradtol;
   opt.walls = D.has_walls();
-  // The support size depends on the parameters only under truncation with b < 0
-  opt.kinks = D.regime != 1 && (D.model == 1 || D.model == 3);
   opt.trace = trace;
   return opt;
 }
+
+// Surfaces where a count m enters the support of an observation: g = A(m) + beta = w (mu - m) +
+// (1 - beta) m + beta = 0, w = sqrt((1 - beta) / phi). For g -> 0+ the entering probability is
+// P(m) = K_m g + O(g^2), K_m = a beta^(m - 2) / {m (m - 1) (1 - beta)}, and the log-likelihood loses
+// K_m g / Z, Z the normalizer without m. At beta = 0 this holds for m = 2; for m > 2 there is no kink.
+class SupportKinks {
+public:
+  SupportKinks(const LKDData& data, double tol) : D(data), dec_tol(tol) {
+    // Observations with equal designs and offset share their surfaces
+    const arma::uword n = D.y.n_elem;
+    std::map<std::vector<double>, int> seen;
+    for (arma::uword i = 0; i < n; ++i) {
+      if (D.weights[i] <= 0.0) continue;
+      std::vector<double> key;
+      for (arma::uword j = 0; j < D.X.n_cols; ++j) key.push_back(D.X(i, j));
+      for (arma::uword j = 0; j < D.Z.n_cols; ++j) key.push_back(D.Z(i, j));
+      key.push_back(D.offset[i]);
+      const auto it = seen.emplace(key, static_cast<int>(rows.size()));
+      if (it.second) rows.emplace_back();
+      rows[it.first->second].push_back(i);
+    }
+    for (const auto& r : rows) {
+      int top = 0;
+      for (arma::uword i : r) top = std::max(top, D.y[i]);
+      largest.push_back(top);
+    }
+  }
+
+  ltr::Surfaces near(const arma::vec& par, const arma::mat* N, const arma::vec& scale, double radius) const {
+    const Predictors q(D, par);
+    std::vector<One> all;
+    for (std::size_t s = 0; s < rows.size(); ++s) {
+      const arma::uword i = rows[s][0];
+      const double mu = std::exp(q.mu[i]), phi = std::exp(q.phi[i]);
+      if (!D.truncated(phi, q.beta)) continue;
+      const int last = xmax_support_orth(mu, phi, q.beta);
+      if (last < 0 || last >= kMaxCount) continue;
+      // The next count to enter and the last one present. An observed count bounds the domain of the
+      // log-likelihood at its own surface, and a count up to max(mu, 1) is always in the support.
+      for (int m : {last + 1, last}) {
+        if (m < 2 || m <= mu || m <= largest[s] || (D.t_cap > 0 && m > D.t_cap)) continue;
+        if (q.beta == 0.0 && m > 2) continue;
+        One o = one(q, static_cast<int>(s), m, N);
+        const double len = arma::norm(o.grad / scale);
+        o.dist = std::abs(o.g) / len;
+        if (o.dist <= radius) all.push_back(o);
+      }
+    }
+    // The kinks left out change the predicted gain by less than dec_tol in total
+    const double k = static_cast<double>(all.size());
+    std::vector<One> use;
+    for (One& o : all) {
+      o.c = slope(q, o.id);
+      if (o.c * arma::norm(o.grad / scale) * k > std::sqrt(2.0 * dec_tol)) use.push_back(o);
+    }
+    // The cost of a step grows with the cube of the number of surfaces: the nearest ones are used,
+    // within the distance they cover
+    const std::size_t most = 200;
+    std::sort(use.begin(), use.end(), [](const One& a, const One& b) { return a.dist < b.dist; });
+    double reach = arma::datum::inf;
+    if (use.size() > most) {
+      reach = use[most].dist;
+      use.resize(most);
+    }
+    return collect(use, reach);
+  }
+
+  ltr::Surfaces at(const arma::vec& par, const std::vector<std::pair<int, int>>& id) const {
+    const Predictors q(D, par);
+    std::vector<One> use;
+    for (const auto& k : id) {
+      use.push_back(one(q, k.first, k.second, nullptr));
+      use.back().c = slope(q, k);
+    }
+    return collect(use, arma::datum::inf);
+  }
+
+  ltr::Eval branch(const arma::vec& par, const std::vector<std::pair<int, int>>& id) const {
+    std::vector<int> caps(D.y.n_elem, 0);
+    // The smaller count when two of the same observations are removed
+    for (const auto& k : id) {
+      for (arma::uword i : rows[k.first]) caps[i] = (caps[i] > 0) ? std::min(caps[i], k.second - 1) : k.second - 1;
+    }
+    LKDData B = D;
+    B.caps = &caps;
+    return eval_lkd(par, B, 2, 0.0);
+  }
+
+private:
+  struct Predictors {
+    arma::vec mu, phi, pi;
+    double beta = 0.0;
+    Predictors(const LKDData& D, const arma::vec& par) {
+      const arma::uword px = D.X.n_cols, pz = D.pz();
+      mu = D.X * par.head(px) + D.offset;
+      phi = D.Z * par.subvec(px, px + pz - 1);
+      if (D.has_beta()) beta = 1.0 / (1.0 + std::exp(-par[px + pz]));
+      if (D.V != nullptr) pi = (*D.V) * par.tail(D.V->n_cols);
+    }
+  };
+  struct One {
+    std::pair<int, int> id;
+    double g, c, dist;
+    arma::vec grad;
+    arma::mat hess;
+  };
+  const LKDData D;
+  double dec_tol;
+  std::vector<std::vector<arma::uword>> rows;  // observations of each group
+  std::vector<int> largest;                    // their largest count
+
+  // g with its derivatives through (eta_mu, eta_phi, eta_beta)
+  One one(const Predictors& q, int s, int m, const arma::mat* N) const {
+    const arma::uword i = rows[s][0], px = D.X.n_cols, pz = D.pz(), p = px + pz;
+    const arma::uword npar = D.count_par() + (D.V != nullptr ? D.V->n_cols : 0);
+    const Kernel k(std::exp(q.mu[i]), std::exp(q.phi[i]), q.beta);
+    const double w = k.w, b = q.beta, dm = m, r = w * (k.mu - dm), v = b * (1.0 - b);
+    One o;
+    o.id = {s, m};
+    o.g = k.near(lagrangedist::detail::DD{dm, 0.0}, 1);
+    o.c = o.dist = 0.0;
+    arma::mat M(npar, 3, arma::fill::zeros);
+    M.col(0).head(px) = D.X.row(i).t();
+    M.col(1).subvec(px, p - 1) = D.Z.row(i).t();
+    if (D.has_beta()) M(p, 2) = 1.0;
+    const double wm = w * k.mu;
+    const arma::vec d1 = {wm, -0.5 * r, -0.5 * b * r - (dm - 1.0) * v};
+    const double h02 = -0.5 * b * wm, h12 = 0.25 * b * r;
+    const double h22 = (0.25 * b * b - 0.5 * v) * r - (dm - 1.0) * v * (1.0 - 2.0 * b);
+    const arma::mat d2 = {{wm, -0.5 * wm, h02}, {-0.5 * wm, 0.25 * r, h12}, {h02, h12, h22}};
+    if (N != nullptr) M = N->t() * M;
+    o.grad = M * d1;
+    o.hess = M * d2 * M.t();
+    return o;
+  }
+
+  // sum_i weight_i K_m / Z_i; with zero inflation a zero count has the posterior weight of the count law
+  double slope(const Predictors& q, const std::pair<int, int>& id) const {
+    const arma::uword first = rows[id.first][0];
+    const double b = q.beta, dm = id.second;
+    const Law law(std::exp(q.mu[first]), std::exp(q.phi[first]), b, true, id.second - 1);
+    const double lk = law.k.la + (id.second > 2 ? (dm - 2.0) * std::log(b) : 0.0) - std::log(dm * (dm - 1.0)) -
+      std::log1p(-b) - law.log_z;
+    double total = 0.0;
+    for (arma::uword i : rows[id.first]) {
+      double weight = D.weights[i];
+      if (D.V != nullptr && D.y[i] == 0) {
+        // P(count law | y = 0) = 1 / (1 + exp(logit(pi) - log p(0)))
+        weight /= 1.0 + std::exp(q.pi[i] - law.logpmf(0.0));
+      }
+      total += weight;
+    }
+    // Any larger slope acts as the constraint g <= 0
+    return total * std::exp(std::min(lk, 600.0));
+  }
+
+  static ltr::Surfaces collect(const std::vector<One>& use, double reach) {
+    ltr::Surfaces S;
+    const arma::uword k = use.size();
+    S.reach = reach;
+    S.g.set_size(k);
+    S.c.set_size(k);
+    if (k > 0) S.grad.set_size(use[0].grad.n_elem, k);
+    for (arma::uword j = 0; j < k; ++j) {
+      S.g[j] = use[j].g;
+      S.c[j] = use[j].c;
+      S.grad.col(j) = use[j].grad;
+      S.hess.push_back(use[j].hess);
+      S.id.push_back(use[j].id);
+    }
+    return S;
+  }
+};
 
 // Maximization on the wall phi (1 - beta) = 1 of the full domain. For the active rows the
 // dispersion coefficients are eliminated through z'delta = log(1 + exp(eta_beta)), so the
@@ -413,9 +593,44 @@ ltr::Fit wall_phase(const LKDData& D, const ltr::Fit& start, const ltr::Options&
   return out;
 }
 
-// Maximization in the scaled coordinates par * scale; D holds the scaled designs
-ltr::Fit fit_lkd(const arma::vec& par, const LKDData& D, const ltr::Options& opt) {
+// Signal that a run of the truncated model ends, with the point it reached
+struct EndRun {
+  arma::vec par;
+  ltr::Eval ev;
+};
+
+// 0, 5 and 6 describe a maximum in the interior. A solution with a linear predictor at the bound of its
+// range is a limit: the parameters could still move beyond it, and at eta.beta = 30 the difference
+// 1 - beta has few correct digits left to locate a support change. Within 1e-6 of a bound of 30 the
+// scale of the parameter agrees with the one at the bound to a relative 1e-6.
+void label_bounds(ltr::Fit& f, const ltr::Bounds& B) {
+  if (f.code != ltr::OK && f.code != ltr::KINK && f.code != ltr::FLAT) return;
+  const arma::vec at = B.C * f.par;
+  const arma::uvec on = arma::find(at < B.lo + 1e-6 || at > B.hi - 1e-6);
+  if (on.is_empty()) return;
+  if (f.code == ltr::KINK) {
+    // No normal theory at a kink: every parameter is without a standard error
+    f.dir.eye(f.par.n_elem, f.par.n_elem);
+  } else {
+    const arma::mat U = B.C.rows(on).t();
+    f.dir = (f.dir.n_cols > 0) ? arma::mat(arma::join_rows(U, f.dir)) : U;
+  }
+  f.code = ltr::LIMIT;
+  f.held = true;
+}
+
+// Maximization in the scaled coordinates par * scale; D holds the scaled designs. With the maximum
+// `limit` of the limit law, a run that is below it at 1 - beta < 1e-6 ends there: the log-likelihood
+// differs from the limit by terms of order sqrt(1 - beta), and a higher value is known.
+ltr::Fit fit_lkd(const arma::vec& par, const LKDData& D, ltr::Options opt, double limit = -arma::datum::inf) {
   arma::vec start = par;
+  // The support depends on the parameters only under truncation with b < 0
+  if (D.regime != 1 && !D.fixed_b() && opt.maxit > 0) {
+    const auto K = std::make_shared<SupportKinks>(D, opt.dec_tol);
+    opt.kinks.near = [K](const arma::vec& q, const arma::mat* N, const arma::vec& d, double r) { return K->near(q, N, d, r); };
+    opt.kinks.at = [K](const arma::vec& q, const std::vector<std::pair<int, int>>& id) { return K->at(q, id); };
+    opt.kinks.branch = [K](const arma::vec& q, const std::vector<std::pair<int, int>>& id) { return K->branch(q, id); };
+  }
   if (D.has_walls() && opt.maxit > 0) {
     // A start on the wall is moved inside through the dispersion predictor
     const arma::uword px = D.X.n_cols, pz = D.pz();
@@ -424,8 +639,20 @@ ltr::Fit fit_lkd(const arma::vec& par, const LKDData& D, const ltr::Options& opt
     const double z0 = D.Z.col(0).min();
     if (c < 1e-3 && z0 > 0.0) start[px] += (1e-3 - c) / z0;
   }
-  ltr::Fit f = ltr::maximize([&](const arma::vec& p, int o, double m) { return eval_lkd(p, D, o, m); },
-                             start, opt, static_cast<int>(D.y.n_elem), lkd_bounds(D));
+  const ltr::Bounds B = lkd_bounds(D);
+  const arma::uword ib = D.X.n_cols + D.pz();
+  ltr::Fit f;
+  try {
+    f = ltr::maximize([&](const arma::vec& p, int o, double m) {
+      const ltr::Eval e = eval_lkd(p, D, o, m);
+      if (o == 2 && e.valid && limit > -1e299 && p[ib] > 14.0 && e.ll < limit) throw EndRun{p, e};
+      return e;
+    }, start, opt, static_cast<int>(D.y.n_elem), B);
+  } catch (const EndRun& s) {
+    f.par = s.par;
+    f.ev = s.ev;
+    f.code = ltr::STALL;
+  }
   // The barrier path ends next to the wall; the solution is then found on the wall itself
   if (f.code == ltr::WALL || (f.code == ltr::STALL && D.has_walls())) {
     const ltr::Fit w = wall_phase(D, f, opt);
@@ -436,6 +663,7 @@ ltr::Fit fit_lkd(const arma::vec& par, const LKDData& D, const ltr::Options& opt
     }
   }
   ltr::check_supremum(f);
+  if (opt.maxit > 0) label_bounds(f, B);
   return f;
 }
 
@@ -443,6 +671,7 @@ ltr::Fit fit_lkd(const arma::vec& par, const LKDData& D, const ltr::Options& opt
 List lkd_result(ltr::Fit& f, const arma::vec& scale, const LKDData& D) {
   arma::uvec affected, dropped;
   ltr::split_affected(f, affected, dropped);
+  if (f.code == ltr::FLAT && f.dir.n_cols > 0) affected = arma::max(dropped, ltr::unidentified(f));
   if (f.code == ltr::WALL) {
     // The wall phi (1 - beta) = 1 restricts the dispersion and shape parameters
     affected.subvec(D.X.n_cols, D.count_par() - 1).ones();
@@ -500,36 +729,28 @@ arma::mat score_matrix(const arma::vec& par, const LKDData& D) {
   return S;
 }
 
-// Distribution of one count without zero inflation: moments, normalizer and end of the support
-// (-1 when it is not truncated). The branches are those of the likelihood in eval_lkd().
+// Law of one count without zero inflation, with its mean and variance
 struct CountLaw {
   bool valid = false;
-  int last = -1;
-  double mean = NA_REAL, var = NA_REAL, log_k = 0.0;
+  double mean = NA_REAL, var = NA_REAL;
+  Law law;
 };
 
-CountLaw count_law(double mu, double phi, double beta, bool truncate, int t_cap, bool large) {
+CountLaw count_law(double mu, double phi, double beta, bool truncate, int t_cap) {
   CountLaw L;
-  if (!(mu > 0.0 && phi > 0.0 && beta < 1.0) || !std::isfinite(mu) || !std::isfinite(phi)) return L;
+  if (!logpmf_args_valid(mu, phi, beta)) return L;
+  L.law = Law(mu, phi, beta, truncate, t_cap);
+  double m, v;
+  L.law.moments(m, v);
+  if (std::isnan(m) || std::isnan(v)) return L;
   L.valid = true;
-  L.mean = mu;
-  L.var = phi * mu;
-  if (!truncate) return L;
-  const TruncEval t = (large || lkdlarge::is_large(mu, phi, beta))
-    ? lkdlarge::eval_trunc(0, mu, phi, beta, 0, t_cap) : eval_trunc_orth(0, mu, phi, beta, 0, t_cap);
-  L.valid = t.valid;
-  L.last = t.t_used;
-  L.mean = t.valid ? t.mu_t : NA_REAL;
-  L.var = t.valid ? t.var_t : NA_REAL;
-  L.log_k = t.log_Kt;
+  L.mean = m;
+  L.var = v;
   return L;
 }
 
-double count_logpmf(int y, double mu, double phi, double beta, const CountLaw& L) {
-  if (L.last >= 0 && y > L.last) return R_NegInf;
-  const double lp = (y > 1000) ? lkdlarge::derivs(y, mu, phi, beta, 0).ll : logpmf_orth(y, mu, phi, beta);
-  return lp - L.log_k;
-}
+// Terms of one ranked probability score, about 20 seconds; a longer sum gives NA
+const double kMaxScoreTerms = 1e9;
 
 } // anonymous namespace
 
@@ -546,15 +767,38 @@ List lkd_fit_cpp(const arma::vec& par_init,
                  int maxit,
                  double reltol,
                  double gradtol,
-                 bool trace) {
+                 bool trace,
+                 double limit = -1e300,
+                 double known = -1e300) {
+  const lagrangedist::detail::InterruptScope scope;
   const arma::vec w(y.n_elem, arma::fill::ones);
   const LKDData D{y, X, Z_phi, nullptr, offset, w, model_code, regime_code, t_cap};
   const arma::vec scale = par_scale(D);
   const arma::mat Xs = X.each_row() / ltr::column_scale(X).t();
   const arma::mat Zs = Z_phi.each_row() / ltr::column_scale(Z_phi).t();
   const LKDData S{y, Xs, Zs, nullptr, offset, w, model_code, regime_code, t_cap};
-  ltr::Fit f = fit_lkd(par_init % scale, S, lkd_options(S, maxit, reltol, gradtol, trace));
+  ltr::Options opt = lkd_options(S, maxit, reltol, gradtol, trace);
+  opt.known = known;
+  ltr::Fit f = fit_lkd(par_init % scale, S, opt,
+                       (model_code == 3 && Z_phi.n_cols > 0) ? limit : R_NegInf);
   return lkd_result(f, scale, D);
+}
+
+// Maximum of the limit law of the LKD as beta -> 1 in (g, d): log(u) = X g + offset, k = Z d
+// [[Rcpp::export]]
+List lkd_limit_cpp(const arma::vec& par, const arma::ivec& y, const arma::mat& X, const arma::mat& Z,
+                   const arma::vec& offset, int maxit, double reltol, double gradtol) {
+  const lagrangedist::detail::InterruptScope scope;
+  const arma::vec sx = ltr::column_scale(X), sz = ltr::column_scale(Z), scale = arma::join_cols(sx, sz);
+  ltr::Options opt;
+  opt.maxit = maxit;
+  opt.dec_tol = 10.0 * reltol;
+  opt.flat_tol = 100.0 * gradtol;
+  const ltr::Fit f = ltr::fit_limit(par % scale, y, X.each_row() / sx.t(), Z.each_row() / sz.t(), offset, opt);
+  const arma::vec p = f.par / scale;
+  const ltr::Eval e = ltr::LimitLaw(y, X, Z, offset, opt.dec_tol).eval(p, 2);
+  return List::create(_["valid"] = f.code != ltr::BADSTART && e.valid, _["par"] = p, _["ll"] = e.ll,
+                      _["grad"] = e.grad, _["hess"] = e.hess, _["convergence"] = f.code, _["iterations"] = f.iter);
 }
 
 // Fit of the zero-inflated models: EM iterations, then Newton on the observed-data likelihood
@@ -574,6 +818,7 @@ List zilkd_fit_cpp(const arma::vec& count_par_init,
                    double gradtol,
                    int em_iter,
                    bool trace) {
+  const lagrangedist::detail::InterruptScope scope;
   const arma::uword nc = count_par_init.n_elem, pv = V_zi.n_cols;
   const arma::vec w(y.n_elem, arma::fill::ones);
   const LKDData D{y, X, Z_phi, &V_zi, offset, w, model_code, regime_code, t_cap};
@@ -627,6 +872,7 @@ List lkd_local_influence_cpp(const arma::vec& par,
                              int model_code,
                              int regime_code,
                              int t_cap) {
+  const lagrangedist::detail::InterruptScope scope;
   const arma::uword n = y.n_elem;
   const arma::uword npar = par.n_elem;
 
@@ -681,13 +927,25 @@ arma::mat lkd_scores_cpp(const arma::vec& par,
                          int model_code,
                          int regime_code,
                          int t_cap) {
+  const lagrangedist::detail::InterruptScope scope;
   const arma::vec w(y.n_elem, arma::fill::ones);
   const LKDData D{y, X, Z_phi, V_zi.n_cols > 0 ? &V_zi : nullptr, offset, w, model_code, regime_code, t_cap};
   return score_matrix(par, D);
 }
 
-// Mean, variance and end of the support (NA when it is not truncated) of the count distribution
-// of each observation, without zero inflation
+// TRUE for phi < phi_min(beta), by the exact sign of b
+// [[Rcpp::export]]
+LogicalVector lkd_truncated_cpp(const NumericVector& phi, const NumericVector& beta) {
+  const R_xlen_t n = phi.size();
+  LogicalVector out(n);
+  for (R_xlen_t i = 0; i < n; ++i) {
+    out[i] = logpmf_args_valid(1.0, phi[i], beta[i]) ? static_cast<int>(is_truncated_orth(phi[i], beta[i])) : NA_LOGICAL;
+  }
+  return out;
+}
+
+// Mean, variance and end of the support (NA when it is not finite) of the count distribution of each
+// observation, without zero inflation. A law whose sums cannot be evaluated has NA moments.
 // [[Rcpp::export]]
 List lkd_law_cpp(const arma::vec& mu,
                  const arma::vec& phi,
@@ -695,14 +953,15 @@ List lkd_law_cpp(const arma::vec& mu,
                  const LogicalVector& truncate,
                  int t_cap) {
   const int n = mu.n_elem;
-  NumericVector mean(n), var(n);
-  IntegerVector last(n, NA_INTEGER);
+  NumericVector mean(n), var(n), last(n, NA_REAL);
+  const lagrangedist::detail::InterruptScope scope;
   for (int i = 0; i < n; ++i) {
     if ((i & 63) == 0) checkUserInterrupt();
-    const CountLaw L = count_law(mu[i], phi[i], beta[i], truncate[i] == TRUE, t_cap, false);
+    const CountLaw L = count_law(mu[i], phi[i], beta[i], truncate[i] == TRUE, t_cap);
+    lkdlarge::check_interrupt();
     mean[i] = L.mean;
     var[i] = L.var;
-    if (L.last >= 0) last[i] = L.last;
+    if (truncate[i] == TRUE && std::isfinite(L.law.xm) && !std::isnan(L.mean)) last[i] = L.law.xm;
   }
   return List::create(_["mean"] = mean, _["var"] = var, _["last"] = last);
 }
@@ -719,11 +978,13 @@ List lkd_scoring_rules_cpp(const arma::ivec& y,
                            int t_cap) {
   const arma::uword n = y.n_elem;
   arma::vec log_score(n), rps(n), dss(n);
+  const lagrangedist::detail::InterruptScope scope;
 
   for (arma::uword i = 0; i < n; ++i) {
     checkUserInterrupt();
     const int yi = y[i];
-    const CountLaw L = count_law(mu[i], phi[i], beta[i], truncate[i] == TRUE, t_cap, yi > 1000);
+    const CountLaw L = count_law(mu[i], phi[i], beta[i], truncate[i] == TRUE, t_cap);
+    lkdlarge::check_interrupt();
     if (!L.valid) {
       log_score[i] = rps[i] = dss[i] = NA_REAL;
       continue;
@@ -732,7 +993,7 @@ List lkd_scoring_rules_cpp(const arma::ivec& y,
     const double e = eta_pi[i], soft = std::log1p(std::exp(-std::abs(e)));
     const double lpi = std::min(e, 0.0) - soft, l1p = -std::max(e, 0.0) - soft;
     auto logpmf = [&](int k) {
-      const double lp = l1p + count_logpmf(k, mu[i], phi[i], beta[i], L);
+      const double lp = l1p + L.law.logpmf(k);
       return (k == 0) ? log_sum_exp2(lpi, lp) : lp;
     };
     log_score[i] = -logpmf(yi);
@@ -743,9 +1004,10 @@ List lkd_scoring_rules_cpp(const arma::ivec& y,
     dss[i] = std::log(pred_var) + (dy - pred_mean) * (dy - pred_mean) / pred_var;
 
     // RPS = sum_{k=0}^{K} (F(k) - I(y <= k))^2
-    const int K_lim = std::max(yi + 15, static_cast<int>(std::ceil(pred_mean + 8.0 * std::sqrt(pred_var))));
-    double rps_i = 0.0, cdf = 0.0;
-    for (int k = 0; k <= K_lim; ++k) {
+    const double K_lim = std::max(dy + 15.0, std::ceil(pred_mean + 8.0 * std::sqrt(pred_var)));
+    double rps_i = (K_lim < kMaxScoreTerms) ? 0.0 : NA_REAL, cdf = 0.0;
+    for (int k = 0; !std::isnan(rps_i) && k <= K_lim; ++k) {
+      if ((k & 65535) == 65535) checkUserInterrupt();
       cdf = std::min(1.0, cdf + std::exp(logpmf(k)));
       const double d = cdf - ((yi <= k) ? 1.0 : 0.0);
       rps_i += d * d;

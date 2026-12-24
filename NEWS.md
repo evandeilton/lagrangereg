@@ -3,6 +3,9 @@
 * `lkdreg()`: Lagrangian Katz, generalized Poisson, NB1 and Poisson regression,
   with submodels for the mean and the dispersion, zero inflation and a
   truncated form for underdispersion.
+* The truncated form is used exactly when `phi < phi_min(beta)`, and a maximum at
+  a support change is verified by its one-sided scores (convergence code 5).
+  A log-likelihood that increases up to `beta = 1` gives code 7.
 * `qpdreg()`: quasi-Polya type II, quasi-binomial type II, beta-binomial and
   binomial regression for bounded counts.
 * `lagrangereg()`: common entry point for both, with `update()` support.
@@ -12,5 +15,8 @@
   `local.influence()` and `scoring.rules()`.
 * `predict()` and `scoring.rules()` accept new data, with offsets, factor levels
   and number of trials handled as in the fit.
+* The methods accept the standard arguments of the `lm` and `glm` methods, so that
+  functions such as `car::linearHypothesis()` work; a misspelled argument and an
+  invalid control value are errors.
 * `vcov()` gives the observed, expected (`qpdreg()`) or sandwich covariance
   matrix.

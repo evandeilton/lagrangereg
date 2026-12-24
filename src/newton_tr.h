@@ -4,6 +4,7 @@
 #include <RcppArmadillo.h>
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <limits>
 #include <vector>
 
@@ -34,7 +35,64 @@ struct Eval {
   arma::mat hess;
   double cmin = std::numeric_limits<double>::infinity();  // smallest wall slack
   double nu = 0.0;                                        // total wall multiplier
-  double support = 0.0;  // sum of the truncated support sizes; constant on each smooth piece
+};
+
+// Surfaces g_j = 0 on which a count enters the supports. With l0 the smooth log-likelihood without these
+// counts, extended across the surfaces, l = l0 - sum_j c_j max(g_j, 0) to first order at g = 0, c_j > 0.
+struct Surfaces {
+  arma::vec g, c;
+  arma::mat grad;                 // gradients of g_j in the parameters, one per column
+  std::vector<arma::mat> hess;    // Hessians of g_j
+  std::vector<std::pair<int, int>> id;  // group of equal observations and entering count
+  double reach = arma::datum::inf;      // radius within which the list is complete
+
+  arma::uword size() const { return g.n_elem; }
+  Surfaces select(const std::vector<arma::uword>& j) const {
+    Surfaces s;
+    const arma::uvec at(j);
+    s.g = g.elem(at);
+    s.c = c.elem(at);
+    s.grad = grad.cols(at);
+    for (arma::uword k : j) { s.hess.push_back(hess[k]); s.id.push_back(id[k]); }
+    return s;
+  }
+  // The same in the coordinates z of par = base + N z
+  void project(const arma::mat& N) {
+    grad = N.t() * grad;
+    for (arma::mat& h : hess) h = N.t() * h * N;
+  }
+};
+
+// Access to the kinks of a log-likelihood
+struct Kinks {
+  // Surfaces with |g_j| <= radius |grad g_j / D|, whose kink is not negligible at the tolerance dec_tol.
+  // With N, derivatives and D refer to the coordinates z of par = base + N z.
+  std::function<Surfaces(const arma::vec& par, const arma::mat* N, const arma::vec& D, double radius)> near;
+  // The surfaces `id` evaluated at another point
+  std::function<Surfaces(const arma::vec& par, const std::vector<std::pair<int, int>>& id)> at;
+  // The smooth log-likelihood l0 without the counts `id`
+  std::function<Eval(const arma::vec& par, const std::vector<std::pair<int, int>>& id)> branch;
+  bool active() const { return static_cast<bool>(near); }
+
+  Kinks project(const arma::vec& base, const arma::mat& N) const {
+    Kinks k;
+    if (!active()) return k;
+    const Kinks full = *this;
+    k.near = [full, base, N](const arma::vec& z, const arma::mat*, const arma::vec& D, double radius) {
+      return full.near(base + N * z, &N, D, radius);
+    };
+    k.at = [full, base, N](const arma::vec& z, const std::vector<std::pair<int, int>>& id) {
+      Surfaces s = full.at(base + N * z, id);
+      s.project(N);
+      return s;
+    };
+    k.branch = [full, base, N](const arma::vec& z, const std::vector<std::pair<int, int>>& id) {
+      Eval e = full.branch(base + N * z, id);
+      if (e.valid) { e.grad = N.t() * e.grad; e.hess = N.t() * e.hess * N; }
+      return e;
+    };
+    return k;
+  }
 };
 
 // Admissible range of the linear predictors: lo <= C par <= hi, row by row
@@ -43,14 +101,21 @@ struct Bounds {
   arma::vec lo, hi;
 };
 
+inline bool inside_bounds(const Bounds& B, const arma::vec& par) {
+  if (B.C.n_rows == 0) return true;
+  const arma::vec at = B.C * par;
+  return !arma::any(at < B.lo) && !arma::any(at > B.hi);
+}
+
 struct Options {
   int maxit = 500;
   double dec_tol = 1e-9;   // predicted log-likelihood gain (half the squared Newton decrement)
+  double known = -1e300;   // verified maximum from another start
   double wall_tol = 1e-3;  // scaled tangential score allowed at the end of a barrier path
   double flat_tol = 1e-6;  // scaled score allowed along directions without curvature
   double eig_tol = 1e-9;   // scaled eigenvalues below this value count as zero curvature
   bool walls = false;      // the domain has walls reachable by the parameters
-  bool kinks = false;      // the log-likelihood has support-change kinks
+  Kinks kinks;             // support-change kinks of the log-likelihood, if any
   bool trace = false;
 };
 
@@ -96,79 +161,339 @@ inline arma::vec tr_step(const arma::vec& lam, const arma::vec& g, double Delta,
   return g / (lam + hi);
 }
 
-// First-order information at a trial point on another smooth piece of the log-likelihood
-struct Piece {
-  arma::vec par, grad;
-  double ll, support;
+// Diagonal scaling of an information matrix A: A(i, j) / (D_i D_j) is bounded for every pair. The floor is
+// the rounding level of the information; for a positive definite A, D is the square root of its diagonal.
+inline arma::vec information_scale(const arma::mat& A) {
+  const double floor2 = std::max(1e-13 * arma::abs(A.diag()).max(), 1e-13);
+  arma::vec D2 = arma::clamp(arma::abs(A.diag()), floor2, arma::datum::inf);
+  const arma::vec D1 = D2;
+  for (arma::uword j = 0; j < A.n_cols; ++j)
+    for (arma::uword i = 0; i < A.n_rows; ++i)
+      if (i != j && D1[i] >= D1[j]) D2[j] = std::max(D2[j], A(i, j) * A(i, j) / D1[i]);
+  return arma::sqrt(D2);
+}
+
+// Orthonormal bases of the column space of C and of its complement; FALSE when the columns are dependent
+inline bool split_space(const arma::mat& C, arma::mat& Y, arma::mat& N) {
+  const arma::uword p = C.n_rows, q = C.n_cols;
+  if (q == 0) { Y.reset(); N.eye(p, p); return true; }
+  if (q > p) return false;
+  arma::mat Q, R;
+  if (!arma::qr(Q, R, C)) return false;
+  // Unit columns: a diagonal entry is the sine of the angle to the preceding ones. Below 1e-7 the
+  // solutions keep fewer than the 9 digits asked of a position on the surfaces.
+  if (arma::abs(arma::vec(arma::mat(R.rows(0, q - 1)).diag())).min() < 1e-7) return false;
+  Y = Q.head_cols(q);
+  N = (q < p) ? arma::mat(Q.tail_cols(p - q)) : arma::mat(p, 0);
+  return true;
+}
+
+struct KinkStep {
+  bool ok = false;
+  arma::vec step;                // in units of 1 / D
+  double value = 0.0;            // model of l at the end of the step minus l0 at its start
+  std::vector<arma::uword> on;   // surfaces that hold the solution
 };
 
-// Step along support-change kinks. Near x the log-likelihood is the minimum of smooth pieces; each
-// piece is modeled as b_i + h_i'v - v'Av / 2 with the curvature A of the current point. For each
-// subset of pieces the quadratic is maximized on the surface where they tie, and the solution is
-// kept when its multipliers are non-negative and sum to at most one (optimality of the min-model).
-// Returns the step in eigen-coordinates; empty when no subset qualifies.
-inline arma::vec kink_step(const std::vector<Piece>& pieces, const Fit& r, const arma::vec& lam,
-                           const arma::vec& g, const arma::mat& Q, const arma::vec& D, double& gain) {
-  const arma::uword p = g.n_elem;
-  std::vector<arma::vec> J;  // score jumps
-  std::vector<double> b;
-  for (const Piece& pc : pieces) {
-    if (pc.support == r.ev.support) continue;  // same smooth piece
-    const arma::vec u = Q.t() * (D % (pc.par - r.par));
-    if (arma::norm(u) > 0.5) continue;  // too far for the shared curvature
-    const arma::vec h = Q.t() * (pc.grad / D) + lam % u;
-    const arma::vec jump = g - h;
-    if (arma::norm(jump) < 1e-6 * std::max(1.0, arma::norm(g))) continue;
-    J.push_back(jump);
-    b.push_back(pc.ll - r.ev.ll - arma::dot(h, u) + 0.5 * arma::dot(u, lam % u));
+// Maximizes the model q(d) = G'd - d'Ad/2 - sum_j c_j max(g_j + a_j'd, 0) over |d| <= radius, with G and
+// -A the score and Hessian of l0. Each surface is below (term 0), above (linear term) or on (g_j + a_j'd
+// = 0). The surfaces that hold a solution have multipliers lambda_j with
+//   G - Ad - sum_{above} c_j a_j = sum_{on} lambda_j a_j,
+// and it is a maximum when every lambda_j is in [0, c_j]: a negative one releases its surface to the side
+// below, one larger than c_j to the side above. The bounds apply to each surface separately.
+inline KinkStep kink_step(const Eval& l0, const Surfaces& S, const arma::vec& D, double radius) {
+  using arma::uword;
+  KinkStep out;
+  const uword p = D.n_elem, k = S.size();
+  arma::mat a(p, k);
+  arma::vec len(k);
+  for (uword j = 0; j < k; ++j) {
+    a.col(j) = S.grad.col(j) / D;
+    len[j] = arma::norm(a.col(j));
+    if (!(len[j] > 0.0)) return out;
+    a.col(j) /= len[j];
   }
-  arma::vec best;
-  double best_val = std::numeric_limits<double>::infinity();
-  const int m = static_cast<int>(J.size());
-  for (int set = 1; set < (1 << m); ++set) {
-    std::vector<int> id;
-    for (int i = 0; i < m; ++i) if (set & (1 << i)) id.push_back(i);
-    const arma::uword k = id.size();
-    if (k > p) continue;
-    arma::mat C(p, k);
-    arma::vec d(k);
-    for (arma::uword i = 0; i < k; ++i) {
-      const double s = arma::norm(J[id[i]]);
-      C.col(i) = J[id[i]] / s;
-      d[i] = b[id[i]] / s;
+  const arma::vec g = S.g / len, c = S.c % len, G = l0.grad / D;
+  const arma::mat A = -0.5 * (l0.hess + l0.hess.t()) / (D * D.t());
+  std::vector<int> state(k);
+  for (uword j = 0; j < k; ++j) state[j] = (g[j] > 0.0) ? 1 : -1;
+  arma::vec d(p, arma::fill::zeros);
+  // Each pass moves one surface between the states; a cycle through ties ends at the limit
+  for (uword it = 0; it < 50 + 10 * k; ++it) {
+    std::vector<uword> on;
+    arma::vec Gs = G;
+    for (uword j = 0; j < k; ++j) {
+      if (state[j] == 0) on.push_back(j);
+      if (state[j] == 1) Gs -= c[j] * a.col(j);
     }
-    arma::mat U, V;
-    arma::vec sv;
-    if (!arma::svd(U, sv, V, C) || sv.min() < 1e-4) continue;
-    arma::vec v = U.head_cols(k) * ((V.t() * d) / sv);
-    if (k < p) {
-      const arma::mat N = U.tail_cols(p - k);
-      const arma::mat NtAN = N.t() * (N.each_col() % lam);
-      arma::mat R;
-      if (!arma::chol(R, NtAN) || arma::min(arma::abs(R.diag())) < 1e-5) continue;
-      const arma::vec rhs = N.t() * (g - lam % v);
-      v += N * arma::vec(arma::solve(arma::trimatu(R), arma::solve(arma::trimatl(R.t()), rhs)));
+    arma::mat C(p, on.size()), Y, N;
+    for (uword i = 0; i < on.size(); ++i) C.col(i) = a.col(on[i]);
+    if (!split_space(C, Y, N)) return out;
+    arma::vec target(p, arma::fill::zeros);
+    if (!on.empty()) target = Y * arma::solve(arma::trimatl(arma::mat((Y.t() * C).t())), -g.elem(arma::uvec(on)));
+    if (N.n_cols > 0) {
+      arma::vec lam;
+      arma::mat Q;
+      if (!arma::eig_sym(lam, Q, arma::symmatu(N.t() * A * N))) return out;
+      const double left = std::sqrt(std::max(1e-6 * radius * radius, radius * radius - arma::dot(target, target)));
+      const arma::vec z = tr_step(lam, Q.t() * (N.t() * (Gs - A * target)), left, 1e-9);
+      target += N * (Q * z);
     }
-    const arma::vec res = g - lam % v;
-    const arma::vec w = V * ((U.head_cols(k).t() * res) / sv);
-    double wsum = 0.0;
-    bool dual = true;
-    for (arma::uword i = 0; i < k; ++i) {
-      const double wi = w[i] / arma::norm(J[id[i]]);
-      if (wi < -1e-8) dual = false;
-      wsum += wi;
+    // First surface crossed on the way to the target
+    const arma::vec move = target - d, v = g + a.t() * d, slope = a.t() * move;
+    double t = 1.0;
+    uword hit = k;
+    for (uword j = 0; j < k; ++j) {
+      if (state[j] == 0 || state[j] * slope[j] >= 0.0) continue;
+      const double tj = std::max(0.0, -v[j] / slope[j]);
+      if (tj < t) { t = tj; hit = j; }
     }
-    if (!dual || wsum > 1.0 + 1e-8) continue;
-    // Value of the min-model over all pieces; the best subset is the least optimistic one
-    const double q = arma::dot(g, v) - 0.5 * arma::dot(v, lam % v);
-    bool primal = true;
-    for (int i = 0; i < m && primal; ++i) {
-      if (b[i] - arma::dot(J[i], v) < -1e-9 - 1e-6 * std::abs(q)) primal = false;
+    d += t * move;
+    if (hit < k) {
+      arma::vec rest = a.col(hit);
+      if (Y.n_cols > 0) rest -= Y * (Y.t() * rest);
+      // A surface parallel to those that hold the point is crossed, not added; the limit is above the
+      // one of split_space, which then accepts the enlarged set
+      state[hit] = (arma::norm(rest) > 1e-6) ? 0 : -state[hit];
+      continue;
     }
-    if (primal && q < best_val) { best_val = q; best = v; }
+    uword worst = k;
+    if (!on.empty()) {
+      const arma::vec res = Gs - A * d, w = arma::solve(arma::trimatu(arma::mat(Y.t() * C)), Y.t() * res);
+      double most = 0.0;
+      for (uword i = 0; i < on.size(); ++i) {
+        const double excess = std::max(-w[i], w[i] - c[on[i]]);
+        // Rounding of the multiplier
+        if (excess > 1e-9 * (1.0 + std::abs(w[i])) && excess > most) {
+          most = excess;
+          worst = on[i];
+          state[worst] = (w[i] < 0.0) ? -1 : 1;
+        }
+      }
+      // Only the worst one is released
+      for (uword i : on) if (i != worst) state[i] = 0;
+    }
+    if (worst < k) continue;
+    out.ok = true;
+    out.on = on;
+    out.step = d;
+    out.value = arma::dot(G, d) - 0.5 * arma::dot(d, A * d);
+    for (uword j = 0; j < k; ++j) if (state[j] == 1) out.value -= c[j] * std::max(0.0, g[j] + arma::dot(a.col(j), d));
+    return out;
   }
-  if (best.n_elem > 0) gain = best_val;
-  return best;
+  return out;
+}
+
+// Distance kept from the surfaces that hold a maximum, on the side without the entering count, relative
+// to the count m: a thousand times the rounding of g when the predictors are formed again from the reported
+// coefficients. It costs lambda_j * 1e-12 * m in the log-likelihood. Other surfaces that meet within 1e-8
+// standard errors of the point have it on either side: the cost is at most c_j |grad g_j / D| * 1e-8.
+const double kKinkGap = 1e-12;
+
+// Minimizer of |T lambda - h| over 0 <= lambda <= c, by cyclic coordinate descent. The minimum is
+// unique in T lambda, not in lambda when the columns of T are dependent.
+inline arma::vec box_multipliers(const arma::mat& T, const arma::vec& h, const arma::vec& c, arma::vec lambda) {
+  lambda = arma::max(arma::zeros(c.n_elem), arma::min(lambda, c));
+  arma::vec res = h - T * lambda;
+  const arma::vec sq = arma::sum(arma::square(T), 0).t();
+  for (int sweep = 0; sweep < 2000; ++sweep) {
+    double change = 0.0;
+    for (arma::uword j = 0; j < c.n_elem; ++j) {
+      if (!(sq[j] > 0.0)) continue;
+      const double v = std::max(0.0, std::min(c[j], lambda[j] + arma::dot(T.col(j), res) / sq[j]));
+      const double d = v - lambda[j];
+      if (d == 0.0) continue;
+      res -= d * T.col(j);
+      lambda[j] = v;
+      change = std::max(change, std::abs(d) * std::sqrt(sq[j]));
+    }
+    if (change < 1e-12 * (1.0 + arma::norm(h))) break;
+  }
+  return lambda;
+}
+
+// Trust-region Newton iterations for a maximum of l0 on the surfaces `id`, which have independent
+// gradients, started at r.par. The result is accepted, with code KINK or FLAT, only if it satisfies the
+// conditions for a local maximum of l at a kink, over all the surfaces that meet at the point:
+//   grad l0 = sum_j lambda_j grad g_j with 0 <= lambda_j <= c_j for each j, and the Hessian of
+//   l0 - sum_j lambda_j g_j negative semidefinite on the directions tangent to all surfaces. A zero
+//   eigenvalue means that the parameters are not identified along the surfaces.
+template <class F>
+bool settle_on_kink(F f, Fit& r, const std::vector<std::pair<int, int>>& id, const Options& opt, const Bounds& B) {
+  arma::vec par = r.par, D = information_scale(-0.5 * (r.ev.hess + r.ev.hess.t()));
+  const double tol = std::sqrt(2.0 * opt.dec_tol);  // scaled score whose predicted gain is dec_tol
+  const arma::uword q = id.size();
+  // State at the last accepted point; the radius is in standard errors
+  arma::vec par0, w0, step0;
+  double L0 = 0.0, pred0 = 0.0, normal0 = 0.0, radius = 2.0, best = arma::datum::inf;
+  int slow = 0;
+  // Without a verified maximum, r moves to the last accepted point when l is larger there
+  const auto leave = [&]() {
+    if (par0.n_elem == 0) return false;
+    // The value first: far from the data the derivatives can take many more terms
+    if (!(f(par0, 0).ll > r.ev.ll + 1e-10)) return false;
+    const Eval e = f(par0, 2);
+    if (e.valid && e.ll > r.ev.ll) { r.par = par0; r.ev = e; }
+    return false;
+  };
+  for (int it = 0; it < 40 && r.iter < opt.maxit; ++it, ++r.iter) {
+    // Other surfaces through the same point, up to ten times the accuracy asked of its position
+    std::vector<std::pair<int, int>> all = id;
+    const Surfaces close = opt.kinks.near(par, nullptr, D, 1e-8);
+    for (const auto& k : close.id) if (std::find(id.begin(), id.end(), k) == id.end()) all.push_back(k);
+    const Surfaces S = opt.kinks.at(par, all);
+    const Eval b = opt.kinks.branch(par, all);
+    // Agreement of the Lagrangian l0 - sum_j lambda_j g_j with its quadratic model over the last step
+    bool good = b.valid;
+    if (it > 0 && good) {
+      const double rise = b.ll - arma::dot(w0, S.g.head(q)) - L0, noise = b.noise + 1e-14 * std::max(1.0, std::abs(b.ll));
+      good = rise >= normal0 - std::abs(normal0) + 0.1 * (pred0 - normal0) - noise;
+      if (good && rise > 0.75 * pred0 && arma::norm(step0) > 0.99 * radius) radius *= 4.0;
+    }
+    if (!good) {
+      if (it == 0 || radius < 1e-6) return leave();
+      radius = 0.25 * std::min(radius, arma::norm(step0));
+      step0 *= 0.25;
+      pred0 *= 0.25;
+      normal0 *= 0.25;
+      par = par0 + step0 / D;
+      continue;
+    }
+    D = information_scale(-0.5 * (b.hess + b.hess.t()));
+    arma::mat a = S.grad.each_col() / D;
+    const arma::vec len = arma::sqrt(arma::sum(arma::square(a), 0)).t();
+    if (!(len.min() > 0.0)) return leave();
+    a.each_row() /= len.t();
+    arma::mat Y, N;
+    if (!split_space(a.head_cols(q), Y, N)) return leave();
+    const arma::mat T = Y.t() * a;
+    const arma::vec G = b.grad / D, c = S.c % len, h = Y.t() * G;
+    arma::vec w(all.size(), arma::fill::zeros);
+    w.head(q) = arma::solve(arma::trimatu(arma::mat(T.head_cols(q))), h);
+    if (all.size() > q) w = box_multipliers(T, h, c, w);
+    arma::mat A = -0.5 * (b.hess + b.hess.t());
+    for (arma::uword j = 0; j < all.size(); ++j) A += (w[j] / len[j]) * S.hess[j];
+    A /= D * D.t();
+    arma::vec gap(q);
+    for (arma::uword j = 0; j < q; ++j) gap[j] = kKinkGap * id[j].second;
+    arma::vec dn = Y * arma::solve(arma::trimatl(arma::mat(T.head_cols(q).t())), -(S.g.head(q) + gap) / len.head(q));
+    if (!dn.is_finite()) return leave();
+    const double off = arma::norm(dn);
+    if (off > 2.0) dn *= 2.0 / off;
+    double dec = 0.0, lowest = 0.0;
+    arma::vec dt(par.n_elem, arma::fill::zeros);
+    if (N.n_cols > 0) {
+      arma::vec lam;
+      arma::mat Q;
+      if (!arma::eig_sym(lam, Q, arma::symmatu(N.t() * A * N))) return leave();
+      lowest = lam.min();
+      arma::vec u = Q.t() * (N.t() * (G - A * dn));
+      for (arma::uword j = 0; j < u.n_elem; ++j) {
+        // Without curvature the score must vanish
+        dec += 0.5 * u[j] * u[j] / ((std::abs(lam[j]) <= opt.eig_tol) ? 1.0 : std::abs(lam[j]));
+        // The point is not moved along a direction with neither curvature nor score
+        if (std::abs(lam[j]) <= opt.eig_tol && std::abs(u[j]) < tol) { u[j] = 0.0; lam[j] = 1.0; }
+      }
+      if (dec > 0.0) dt = N * (Q * tr_step(lam, u, radius, opt.eig_tol));
+    }
+    // The predictors act on an exponential scale: no parameter moves by more than 2 at once
+    const double cut = arma::abs(dt / D).max();
+    if (cut > 2.0) dt *= 2.0 / cut;
+    const arma::vec d = dn + dt;
+    if (!d.is_finite()) return leave();
+    // At 1e-9 standard errors from the surfaces the first-order error of l is below dec_tol while
+    // the scaled multipliers are of order 1
+    if (dec < opt.dec_tol && off < 1e-9) {
+      if (lowest < -opt.eig_tol) {
+        // A saddle on the surfaces: the step along the negative curvature goes on
+        if (0.5 * std::abs(lowest) * radius * radius < opt.dec_tol) return leave();
+      } else {
+        if (arma::norm(T * w - h) > tol) return leave();
+        for (arma::uword j = 0; j < all.size(); ++j) if (w[j] < -tol || w[j] > c[j] + tol) return leave();
+        // The components of the other surfaces across the tangent space vanish with their multipliers
+        if (arma::norm(N.t() * (G - a * w)) > tol + 1e-6 * arma::norm(G)) return leave();
+        par += d / D;
+        if (!inside_bounds(B, par)) return leave();
+        const Eval e = f(par, 2);
+        if (!e.valid || e.ll < r.ev.ll - e.noise - 1e-9) return leave();
+        r.par = par;
+        r.ev = e;
+        r.decrement = dec;
+        r.code = KINK;
+        // With zero multipliers the point is stationary for l0. If a ridge of l0 passes through it, the
+        // point is one of a set of smooth stationary points: the information is singular.
+        if (w.max() <= tol) {
+          arma::vec lam;
+          arma::mat Q;
+          if (arma::eig_sym(lam, Q, arma::symmatu(A)) && std::abs(lam.min()) <= opt.eig_tol) {
+            r.code = FLAT;
+            r.dir = Q.cols(arma::find(lam <= opt.eig_tol)).eval().each_col() / D;
+          }
+        }
+        return true;
+      }
+    }
+    // Newton steps contract near a regular maximum. When neither the predicted gain nor the distance
+    // to the surfaces halves in eight accepted steps, the point is not one.
+    const double left = dec + off * off;
+    if (left < 0.5 * best) { best = left; slow = 0; } else if (++slow >= 8) return leave();
+    // A multiplier outside its interval by its whole length: the maximum is off the surfaces
+    for (arma::uword j = 0; j < q; ++j) if (it >= 3 && (w[j] < -c[j] || w[j] > 2.0 * c[j])) return leave();
+    par0 = par;
+    w0 = w.head(q) / len.head(q);
+    L0 = b.ll - arma::dot(w0, S.g.head(q));
+    const arma::vec slope = G - a.head_cols(q) * w.head(q);
+    normal0 = arma::dot(slope, dn) - 0.5 * arma::dot(dn, A * dn);
+    pred0 = arma::dot(slope, d) - 0.5 * arma::dot(d, A * d);
+    step0 = d;
+    par = par0 + d / D;
+    if (!inside_bounds(B, par)) {
+      // The surfaces run to a predictor bound: the smooth iterations handle it
+      const arma::vec at = B.C * par0, to = B.C * (d / D);
+      double t = 1.0;
+      for (arma::uword j = 0; j < to.n_elem; ++j)
+        if (to[j] != 0.0) t = std::min(t, std::max(0.0, ((to[j] > 0.0 ? B.hi[j] : B.lo[j]) - at[j]) / to[j]));
+      const arma::vec edge = par0 + t * (d / D);
+      if (inside_bounds(B, edge)) par0 = edge;
+      return leave();
+    }
+  }
+  return leave();
+}
+
+// Sets of surfaces along which no point better than the current one was found
+using KinkSets = std::vector<std::vector<std::pair<int, int>>>;
+
+// Kink step at the point r for surfaces within `radius`: `cand` receives the point that maximizes the
+// model and `gain` its predicted gain. When the surfaces that hold it also hold a maximum of l nearby,
+// r becomes that maximum, with code KINK.
+template <class F>
+bool try_kinks(F f, Fit& r, double radius, const Options& opt, const Bounds& B, arma::vec& cand, double& gain,
+               KinkSets* tried = nullptr) {
+  cand.reset();
+  const arma::vec D = information_scale(-0.5 * (r.ev.hess + r.ev.hess.t()));
+  const Surfaces S = opt.kinks.near(r.par, nullptr, D, radius);
+  const Eval b = opt.kinks.branch(r.par, S.id);
+  if (!b.valid) return false;
+  const KinkStep k = kink_step(b, S, D, std::min(radius, S.reach));
+  if (!k.ok) return false;
+  cand = r.par + k.step / D;
+  gain = b.ll + k.value - r.ev.ll;
+  if (k.on.empty()) return false;
+  Fit q = r;
+  q.par = cand;  // q.ev stays at r: the result may not be below it
+  const std::vector<std::pair<int, int>> id = S.select(k.on).id;
+  if (tried != nullptr && std::find(tried->begin(), tried->end(), id) != tried->end()) return false;
+  const bool done = settle_on_kink(f, q, id, opt, B);
+  if (done) { r = q; return true; }
+  r.iter = q.iter;
+  if (q.ev.ll > r.ev.ll) {
+    cand = q.par;
+    gain = q.ev.ll - r.ev.ll;
+  } else if (tried != nullptr) {
+    tried->push_back(id);
+  }
+  return false;
 }
 
 // Newton iterations on one smooth objective. F: Eval f(const arma::vec& par, int order)
@@ -181,22 +506,13 @@ Fit tr_phase(F f, const arma::vec& par0, const Options& opt, bool stop_at_wall, 
   if (!r.ev.valid) { r.code = BADSTART; return r; }
 
   double Delta = -1.0;
-  int n_wall = 0, n_small = 0, n_limit = 0;
-  std::vector<Piece> pieces;
+  int n_wall = 0, n_small = 0, n_limit = 0, n_kink = 0, n_ok = 0;
 
   for (r.iter = 0; r.iter < opt.maxit; ++r.iter) {
     Rcpp::checkUserInterrupt();
     const Eval& e = r.ev;
     arma::mat A = -0.5 * (e.hess + e.hess.t());
-    // Diagonal scaling. The floor (rounding level of the information) and the off-diagonal terms keep
-    // every scaled entry bounded; for a positive definite A the scale is the square root of its diagonal.
-    const double floor2 = std::max(1e-13 * arma::abs(A.diag()).max(), 1e-13);
-    arma::vec D2 = arma::clamp(arma::abs(A.diag()), floor2, arma::datum::inf);
-    const arma::vec D1 = D2;
-    for (arma::uword j = 0; j < A.n_cols; ++j)
-      for (arma::uword i = 0; i < A.n_rows; ++i)
-        if (i != j && D1[i] >= D1[j]) D2[j] = std::max(D2[j], A(i, j) * A(i, j) / D1[i]);
-    const arma::vec D = arma::sqrt(D2);
+    const arma::vec D = information_scale(A);
     A.each_col() /= D;
     A.each_row() /= D.t();
     arma::vec lam;
@@ -209,8 +525,13 @@ Fit tr_phase(F f, const arma::vec& par0, const Options& opt, bool stop_at_wall, 
     bool neg = false;
     arma::vec un(lam.n_elem, arma::fill::zeros);
     std::vector<arma::uword> flat;
+    // Tolerance for negative eigenvalues only; positive ones count as zero below eig_tol.
+    // Along a curved ridge a zero eigenvalue is moved by the score times the curvature of the ridge, of
+    // the order of 1 in the predictors
+    const double zero = opt.eig_tol + ((arma::norm(g) < opt.flat_tol) ?
+      std::min(1e-5, 10.0 * arma::abs(e.grad).max() / std::pow(D.min(), 2)) : 0.0);
     for (arma::uword j = 0; j < lam.n_elem; ++j) {
-      if (lam[j] < -opt.eig_tol) {
+      if (lam[j] < -zero) {
         neg = true;
       } else if (lam[j] <= opt.eig_tol) {
         flat.push_back(j);
@@ -250,6 +571,14 @@ Fit tr_phase(F f, const arma::vec& par0, const Options& opt, bool stop_at_wall, 
         const arma::vec cand = r.par + sn;
         const Eval t = f(cand, 2);
         if (t.valid && t.ll >= e.ll - e.noise - 1e-14 * std::abs(e.ll)) { r.par = cand; r.ev = t; }
+        // Near a ridge of the truncated log-likelihood the smallest eigenvalue vanishes only in the
+        // limit: the iterations go on while it falls
+        if (opt.kinks.active() && r.par.is_finite() && ++n_ok < 20) {
+          const arma::mat At = -0.5 * (r.ev.hess + r.ev.hess.t());
+          const arma::vec Dt = information_scale(At);
+          arma::vec now;
+          if (arma::eig_sym(now, arma::symmatu(At / (Dt * Dt.t()))) && now.min() < 0.5 * lam.min()) continue;
+        }
         finish(OK);
         return r;
       }
@@ -298,37 +627,26 @@ Fit tr_phase(F f, const arma::vec& par0, const Options& opt, bool stop_at_wall, 
         const bool ok = rho > 1e-4 && ared > -noise;
         if (ok && rho > 0.75 && unorm > 0.99 * Delta) Delta = std::min(1e4, 2.5 * Delta);
         else if (!ok || rho < 0.25) Delta = 0.25 * unorm;
-        // Poor agreement at a small radius: work with the pieces on both sides of the kinks. At a
-        // kink the score of the current piece is not negligible.
-        if (opt.kinks && rho < 0.1 && unorm < 0.5 && (neg || dec > opt.dec_tol)) {
-          const Eval h = f(cand, 1);
-          if (h.valid) {
-            if (pieces.size() >= 6) pieces.erase(pieces.begin());
-            pieces.push_back(Piece{cand, h.grad, h.ll, h.support});
-          }
+        // Poor agreement at a small radius: model the kinks within reach. At a kink the score of the
+        // current piece is not negligible.
+        if (opt.kinks.active() && rho < 0.1 && unorm < 0.5 && (neg || dec > opt.dec_tol)) {
+          arma::vec cand2;
           double gain = 0.0;
-          const arma::vec v = kink_step(pieces, r, lam, g, Q, D, gain);
-          if (v.n_elem > 0) {
-            if (std::abs(gain) < 1e-7) { r.decrement = std::abs(gain); r.code = KINK; return r; }
-            const arma::vec cand2 = r.par + (Q * v) / D;
+          if (try_kinks(f, r, 2.0 * unorm, opt, B, cand2, gain)) return r;
+          // Many short steps along kinks: kink_phase takes longer ones. The limit affects time only up to
+          // the choice among local maxima.
+          if (++n_kink > 10) { r.code = STALL; return r; }
+          if (cand2.n_elem > 0 && inside_bounds(B, cand2)) {
             const Eval t2 = f(cand2, 0);
             if (t2.valid && t2.ll > std::max(t.ll, e.ll) + std::max(1e-10, 0.05 * gain)) {
-              Eval full = f(cand2, 2);
+              const Eval full = f(cand2, 2);
               if (full.valid) {
-                Delta = std::max(Delta, arma::norm(v));
+                Delta = std::max(Delta, unorm);
                 last_gain = full.ll - e.ll;
-                // The point left behind describes the piece it lies on
-                pieces.push_back(Piece{r.par, e.grad, e.ll, e.support});
                 r.par = cand2;
                 r.ev = full;
                 moved = true;
                 break;
-              }
-            } else if (t2.valid) {
-              const Eval h2 = f(cand2, 1);
-              if (h2.valid) {
-                if (pieces.size() >= 6) pieces.erase(pieces.begin());
-                pieces.push_back(Piece{cand2, h2.grad, h2.ll, h2.support});
               }
             }
           }
@@ -337,7 +655,6 @@ Fit tr_phase(F f, const arma::vec& par0, const Options& opt, bool stop_at_wall, 
           Eval full = f(cand, 2);
           if (full.valid) {
             last_gain = ared;
-            if (opt.kinks && !pieces.empty()) pieces.push_back(Piece{r.par, e.grad, e.ll, e.support});
             r.par = cand;
             r.ev = full;
             moved = true;
@@ -349,7 +666,6 @@ Fit tr_phase(F f, const arma::vec& par0, const Options& opt, bool stop_at_wall, 
       }
       if (arma::max(arma::abs(s)) < 1e-12) break;
     }
-    while (pieces.size() > 6) pieces.erase(pieces.begin());
     // Ten consecutive negligible gains without meeting the test is a stall
     n_small = (moved && last_gain < 1e-9) ? n_small + 1 : 0;
     if (!moved || n_small >= 10) {
@@ -412,6 +728,7 @@ Fit bounded_phase(F f, const arma::vec& par0, const Options& opt, bool stop_at_w
         return e;
       };
       if (N.n_cols > 0) {
+        o.kinks = opt.kinks.project(base, N);
         q = tr_phase(fz, arma::vec(N.n_cols, arma::fill::zeros), o, stop_at_wall, Z);
       } else {
         q.code = OK;
@@ -489,7 +806,8 @@ inline double hull_norm2(const arma::mat& G) {
 // BFGS with a weak Wolfe line search, which also converges on nonsmooth functions (Lewis and
 // Overton, 2013). It continues from a point where many support changes meet. At the end the
 // scores in a small neighborhood are collected: when their convex hull contains a vector of
-// negligible length the point is stationary in the sense of Clarke, and the code is KINK.
+// negligible length the point is stationary in the sense of Clarke. It is a maximum only if
+// the surfaces that hold it are identified (kink_phase).
 template <class F>
 Fit nonsmooth_phase(F f, const Fit& start, const Bounds& B) {
   const arma::uword p = start.par.n_elem;
@@ -612,21 +930,56 @@ inline double tangential_score(const Eval& e, const Eval& at) {
   return arma::max(arma::abs(T * (T.t() * (e.grad / d))));
 }
 
+// Trust-region steps on the model with kinks, from a point where the smooth iterations stopped. It
+// ends with code KINK at a verified maximum on surfaces, and with code STALL otherwise.
+template <class F>
+void kink_phase(F f, Fit& r, const Options& opt, const Bounds& B) {
+  r.code = STALL;
+  double radius = 0.1;
+  KinkSets tried;
+  // Failures alone end after 14 reductions of the radius; the limit bounds a sequence of small rises
+  for (int it = 0; it < 60 && radius > 1e-8 && r.iter < opt.maxit; ++it) {
+    Rcpp::checkUserInterrupt();
+    arma::vec cand;
+    double gain = 0.0;
+    Fit q = r;
+    if (try_kinks(f, q, radius, opt, B, cand, gain, &tried)) { r = q; return; }
+    r.iter = q.iter;
+    if (cand.n_elem == 0 || !inside_bounds(B, cand)) { radius *= 0.25; continue; }
+    const double rise = f(cand, 0).ll - r.ev.ll;
+    // A rise below the resolution of the log-likelihood is not progress
+    if (!(rise > 1e-10 && rise > 0.1 * gain)) { radius *= 0.25; continue; }
+    const Eval e = f(cand, 2);
+    if (!e.valid) { radius *= 0.25; continue; }
+    if (rise > 0.75 * gain) radius = std::min(1.0, 2.0 * radius);
+    r.par = cand;
+    r.ev = e;
+    ++r.iter;
+    tried.clear();
+  }
+}
+
 // Full driver. G: Eval g(par, order, mu), where mu > 0 adds mu * sum(barrier(wall slack)).
 // start_in is strictly inside the domain when it has walls.
 template <class G>
 Fit maximize(G g, const arma::vec& par0, const Options& opt, int nobs, const Bounds& B) {
   auto plain = [&](const arma::vec& p, int o) { return g(p, o, 0.0); };
   Fit r = bounded_phase(plain, par0, opt, opt.walls, B);
-  if (r.code == STALL && opt.kinks) {
-    for (int k = 0; k < 2 && r.code == STALL; ++k) {
+  if (r.code == STALL && opt.kinks.active()) {
+    // A stall next to a kink. The model with kinks finds its maximum when few surfaces meet, and the
+    // nonsmooth iterations approach it when there are many. Each result is a new start for the smooth
+    // iterations, which verify a stationary point off the surfaces. A stall within 1e-4 below a verified
+    // maximum of another start is on the way to that value: the slow phases are left out.
+    if (r.ev.ll <= opt.known && r.ev.ll > opt.known - 1e-4) return r;
+    for (int k = 0; k < 3 && r.code == STALL; ++k) {
       const double before = r.ev.ll;
-      const int used = r.iter;
-      r = nonsmooth_phase(plain, r, B);
-      if (r.code == KINK || r.ev.ll < before + 1e-6) break;
+      if (k > 0) r = nonsmooth_phase(plain, r, B);
+      if (r.ev.valid) kink_phase(plain, r, opt, B);
+      if (r.code == KINK || r.code == FLAT) break;
       Fit q = bounded_phase(plain, r.par, opt, false, B);
-      q.iter += used;
-      if (q.ev.ll >= r.ev.ll) r = q;
+      q.iter += r.iter;
+      if (q.ev.valid && q.ev.ll >= r.ev.ll - 1e-10) r = q;
+      if (k > 0 && r.ev.ll < before + 1e-6) break;
     }
     return r;
   }
@@ -732,6 +1085,18 @@ inline void split_affected(const Fit& f, arma::uvec& affected, arma::uvec& dropp
     V.swap_cols(k, k + j);
     for (arma::uword c = k + 1; c < V.n_cols; ++c) V.col(c) -= V.col(k) * (V(i, c) / V(i, k));
   }
+}
+
+// Parameters not identified at a point with singular information. A parameter is identified when its
+// coordinate vector is orthogonal to the null space of the information. The loadings are compared in units
+// of standard errors: an eigenvalue accepted as zero is below 1e-5, and the others are far larger, so the
+// computed null vectors are accurate to about 1e-4.
+inline arma::uvec unidentified(const Fit& f) {
+  arma::mat V = f.dir;
+  V.each_col() %= information_scale(-0.5 * (f.ev.hess + f.ev.hess.t()));
+  for (arma::uword j = 0; j < V.n_cols; ++j) V.col(j) /= std::max(arma::norm(V.col(j)), 1e-300);
+  const arma::vec most = arma::max(arma::abs(V), 1);
+  return arma::conv_to<arma::uvec>::from(most > 1e-4);
 }
 
 // Wall barrier log(c / (1 + c)) of a slack c > 0 with its first two derivatives. It behaves as

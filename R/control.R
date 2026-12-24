@@ -4,7 +4,7 @@
 #' [lkdreg()] and [qpdreg()].
 #'
 #' @param maxit Maximum number of Newton iterations from each starting value
-#'   (default `500L`).
+#'   (default `500L`); a whole number, at least 1.
 #' @param reltol Convergence tolerance on the log-likelihood scale (default
 #'   `1e-10`). Iterations stop when the predicted gain, half the squared Newton
 #'   decrement, is below `10 * reltol`.
@@ -38,18 +38,23 @@
 #'     `regime = "full"`, or a face of the admissible polytope of
 #'     \eqn{(p, s, r)} in [qpdreg()] with identity dispersion links.}
 #'   \item{5}{Maximum at a support change of the truncated model, where the
-#'     log-likelihood is not differentiable.}
-#'   \item{6}{Stationary point with singular information. It includes QPD-II
+#'     log-likelihood is not differentiable. The one-sided scores satisfy the
+#'     conditions for a local maximum. The estimates are not asymptotically normal
+#'     there, and the covariance matrix is `NA`.}
+#'   \item{6}{Stationary point with singular information. Standard errors are `NA`
+#'     for the parameters that change along the flat directions. It includes QPD-II
 #'     solutions with \eqn{r = 0} under identity links, where the scores of
 #'     \eqn{s} and \eqn{r} are proportional.}
 #'   \item{7}{Supremum approached as a parameter runs to its limit, for example
 #'     `eta.beta` to \eqn{-\infty}{-Inf} when \eqn{\beta = 0}{beta = 0}, or a
 #'     zero-inflation intercept to \eqn{-\infty}{-Inf} when there is no
-#'     inflation. Separated data and constant responses also have this code (or
+#'     inflation, or `eta.beta` to its bound 30 when the log-likelihood increases
+#'     as \eqn{\beta \to 1}{beta -> 1}. Codes 0, 5 and 6 are not used for a
+#'     solution with a predictor at its bound. Separated data and constant responses also have this code (or
 #'     code 6). A linear predictor that reaches the bound of its admissible range
-#'     is held there while the other parameters are optimized; `message` tells
-#'     whether the log-likelihood still increases across that bound, in which
-#'     case the value is not the supremum.}
+#'     is held there while the other parameters are optimized; the value
+#'     reported is the log-likelihood at the bound, at or slightly below the
+#'     supremum.}
 #' }
 #' The codes describe the solution locally; global optimality is not certified. A
 #' warning is given for codes 1 and 3.
@@ -76,12 +81,28 @@ lagrangereg.control <- function(maxit = 500L,
                                 n.threads = 1L,
                                 trace = FALSE) {
   vcov.type <- match.arg(vcov.type)
+  check_number(maxit, "maxit", whole = TRUE)
+  check_number(reltol, "reltol")
+  check_number(gradtol, "gradtol")
+  check_number(n.threads, "n.threads", whole = TRUE)
+  if (!is.logical(trace) || length(trace) != 1L || is.na(trace)) {
+    stop("`trace` must be TRUE or FALSE.", call. = FALSE)
+  }
   structure(list(
     maxit = as.integer(maxit),
     reltol = as.double(reltol),
     gradtol = as.double(gradtol),
     vcov.type = vcov.type,
-    n.threads = max(1L, as.integer(n.threads)),
-    trace = isTRUE(trace)
+    n.threads = as.integer(n.threads),
+    trace = trace
   ), class = "lagrangereg.control")
+}
+
+# A finite positive number; whole numbers must fit an integer
+check_number <- function(x, name, whole = FALSE) {
+  ok <- is.numeric(x) && length(x) == 1L && is.finite(x) && x > 0
+  if (whole) ok <- ok && x == round(x) && x <= .Machine$integer.max
+  if (!ok) {
+    stop("`", name, "` must be one positive ", if (whole) "whole number" else "finite number", ".", call. = FALSE)
+  }
 }

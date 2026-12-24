@@ -14,7 +14,7 @@ local.influence(object, type = c("case.weight"), ...)
 
 \item{type}{Perturbation scheme; only \code{"case.weight"}.}
 
-\item{...}{Not used.}
+\item{...}{Not used. A name close to \code{type} is an error.}
 }
 \value{
 A list with the components below. Rows of a \code{\link[=qpdreg]{qpdreg()}} fit without

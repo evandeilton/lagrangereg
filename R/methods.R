@@ -24,7 +24,14 @@
 #'   residuals. A seed changes the state of the random number generator of the
 #'   session.
 #' @param ... Further arguments; passed to [stats::printCoefmat()] by the print
-#'   method of the summary and otherwise not used.
+#'   method of the summary. The other methods accept the standard arguments of
+#'   the methods for `lm` and `glm` objects, such as `complete` or `na.action`,
+#'   and ignore names that they do not know. A name close to one of the
+#'   arguments of the method, such as `nwdata` for `newdata`, is an error, and
+#'   so is a request for a result that is not available: `se.fit = TRUE` or
+#'   `interval` in `predict()`, `correlation = TRUE`, `dispersion` or `vcov` in
+#'   `summary()`, and `REML = TRUE` in `logLik()`. `vcov()` and `summary()`
+#'   accept `vcov.type`, with the values of `type` in `vcov()`.
 #'
 #' @section Extractors:
 #' `coef()` returns a named numeric vector; for `"qpdreg"` objects
@@ -174,6 +181,7 @@ NULL
 #' @rdname lagrangereg-methods
 #' @export
 print.lagrangereg <- function(x, digits = max(3L, getOption("digits") - 3L), ...) {
+  check_dots("digits", character(0), ...)
   cat("Lagrangian / Quasi-Probability Regression Model\n")
   cat("Family:", x$family,
       if (isTRUE(x$zero.inflated)) "(Zero-Inflated)" else "",
@@ -205,6 +213,14 @@ print.lagrangereg <- function(x, digits = max(3L, getOption("digits") - 3L), ...
 #' @rdname lagrangereg-methods
 #' @export
 summary.lagrangereg <- function(object, ...) {
+  check_dots(c("object", "vcov.type"), c("dispersion", "correlation", "symbolic.cor", "vcov", "vcov."), ...)
+  dots <- list(...)
+  if (!is.null(dots$vcov.type)) object$vcov <- vcov(object, type = dots$vcov.type)
+  if (!is.null(dots[["vcov"]]) || !is.null(dots[["vcov."]])) {
+    stop("A covariance matrix cannot be given; use `vcov.type`, or lmtest::coeftest() with `vcov.`.", call. = FALSE)
+  }
+  if (isTRUE(dots$correlation)) not_available("The correlation of the coefficients is")
+  if (!is.null(dots$dispersion)) not_available("A given `dispersion` is")
   se <- sqrt(diag(object$vcov))
   zval <- object$par / se
   pval <- 2 * pnorm(abs(zval), lower.tail = FALSE)
@@ -230,6 +246,7 @@ summary.lagrangereg <- function(object, ...) {
 #' @rdname lagrangereg-methods
 #' @export
 print.summary.lagrangereg <- function(x, digits = max(3L, getOption("digits") - 3L), ...) {
+  check_dots("digits", names(formals(stats::printCoefmat)), ...)
   cat("Call:\n", paste(deparse(x$call), sep = "\n", collapse = "\n"), "\n\n", sep = "")
   cat("Family:", x$family, if (x$zero.inflated) "(Zero-Inflated)" else "", "\n\n")
   cat("Coefficients:\n")
@@ -253,6 +270,7 @@ print.summary.lagrangereg <- function(x, digits = max(3L, getOption("digits") - 
 #' @rdname lagrangereg-methods
 #' @export
 coef.lagrangereg <- function(object, what = c("all", "mean", "dispersion", "shape", "zero"), ...) {
+  check_dots("what", "complete", ...)
   what <- match.arg(what)
   switch(what,
     all = object$par,
@@ -266,6 +284,11 @@ coef.lagrangereg <- function(object, what = c("all", "mean", "dispersion", "shap
 #' @rdname lagrangereg-methods
 #' @export
 vcov.lagrangereg <- function(object, type = NULL, ...) {
+  check_dots(c("type", "vcov.type"), c("complete", "dispersion"), ...)
+  if (!is.null(v <- list(...)$vcov.type)) {
+    if (!is.null(type) && !identical(type, v)) stop("`type` and `vcov.type` differ.", call. = FALSE)
+    type <- v
+  }
   if (is.null(type)) return(object$vcov)
   type <- match.arg(type, c("observed", "expected", "sandwich"))
   if (type == "expected" && object$model.type != "bounded") {
@@ -277,6 +300,8 @@ vcov.lagrangereg <- function(object, type = NULL, ...) {
 #' @rdname lagrangereg-methods
 #' @export
 logLik.lagrangereg <- function(object, ...) {
+  check_dots("object", "REML", ...)
+  if (isTRUE(list(...)$REML)) not_available("The restricted log-likelihood is")
   val <- object$logLik
   attr(val, "df") <- object$df
   attr(val, "nobs") <- object$nobs
@@ -286,11 +311,17 @@ logLik.lagrangereg <- function(object, ...) {
 
 #' @rdname lagrangereg-methods
 #' @export
-nobs.lagrangereg <- function(object, ...) object$nobs
+nobs.lagrangereg <- function(object, ...) {
+  check_dots("object", "use.fallback", ...)
+  object$nobs
+}
 
 #' @rdname lagrangereg-methods
 #' @export
-fitted.lagrangereg <- function(object, ...) stats::napredict(object$na.action, object$fitted.values)
+fitted.lagrangereg <- function(object, ...) {
+  check_dots("object", character(0), ...)
+  stats::napredict(object$na.action, object$fitted.values)
+}
 
 #' @rdname lagrangereg-methods
 #' @export
@@ -298,6 +329,18 @@ predict.lagrangereg <- function(object, newdata = NULL,
                                 type = c("response", "prob", "mean", "mu", "dispersion", "shape",
                                          "zero", "link", "nominal"),
                                 offset = NULL, size = NULL, ...) {
+  check_dots(c("newdata", "type", "offset", "size"),
+             c("se.fit", "dispersion", "terms", "na.action", "interval", "level", "scale", "df"), ...)
+  dots <- list(...)
+  if (isTRUE(dots$se.fit)) not_available("Standard errors of predictions (`se.fit = TRUE`) are")
+  if (!is.null(dots$interval) && !identical(dots$interval, "none")) not_available("Prediction intervals are")
+  if (!is.null(newdata) && !is.null(dots$na.action) && missing_predictors(object, newdata)) {
+    # Rows with missing values give NA, as with na.pass
+    f <- match.fun(dots$na.action)
+    if (!identical(f, stats::na.pass) && !identical(f, stats::na.exclude)) {
+      not_available("For missing values in `newdata`, an `na.action` other than na.pass or na.exclude is")
+    }
+  }
   type <- match.arg(type)
   if (is.null(newdata) && !(is.null(offset) && is.null(size))) {
     stop("`offset` and `size` apply to `newdata` only.", call. = FALSE)
@@ -334,6 +377,7 @@ predict.lagrangereg <- function(object, newdata = NULL,
 #' @export
 residuals.lagrangereg <- function(object, type = c("quantile", "pearson", "response"),
                                   seed = NULL, ...) {
+  check_dots(c("type", "seed"), character(0), ...)
   type <- match.arg(type)
   if (type == "response") {
     return(stats::naresid(object$na.action, object$y - object$fitted.values))
@@ -565,7 +609,7 @@ print.lrtest.lagrangereg <- function(x, ...) {
 #'
 #' @param object Fitted model of class `"lagrangereg"`.
 #' @param type Perturbation scheme; only `"case.weight"`.
-#' @param ... Not used.
+#' @param ... Not used. A name close to `type` is an error.
 #'
 #' @return A list with the components below. Rows of a [qpdreg()] fit without
 #'   trials have influence 0.
@@ -613,6 +657,7 @@ local.influence <- function(object, type = c("case.weight"), ...) UseMethod("loc
 #' @rdname local.influence
 #' @export
 local.influence.lagrangereg <- function(object, type = c("case.weight"), ...) {
+  check_dots("type", character(0), ...)
   type <- match.arg(type)
   if (object$convergence != 0L) {
     warning("Local influence assumes an interior maximum; the fit has convergence code ",
@@ -728,6 +773,7 @@ scoring.rules <- function(object, newdata = NULL, y.new = NULL, ...) UseMethod("
 #' @export
 scoring.rules.lagrangereg <- function(object, newdata = NULL, y.new = NULL, offset = NULL,
                                       size = NULL, ...) {
+  check_dots(c("newdata", "y.new", "offset", "size"), character(0), ...)
   if (is.null(newdata) && !(is.null(y.new) && is.null(offset) && is.null(size))) {
     stop("`y.new`, `offset` and `size` apply to `newdata` only.", call. = FALSE)
   }
@@ -872,6 +918,7 @@ wormplot <- function(object, seed = 123L, plot = TRUE, ...) UseMethod("wormplot"
 #' @rdname wormplot
 #' @export
 wormplot.lagrangereg <- function(object, seed = 123L, plot = TRUE, ...) {
+  check_dots(c("seed", "plot"), "plt", ...)
   r <- sort(residuals(object, type = "quantile", seed = seed))
   n <- length(r)
   z <- qnorm(stats::ppoints(n))

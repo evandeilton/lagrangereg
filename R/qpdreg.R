@@ -327,7 +327,8 @@ qpdreg <- function(formula,
   engine <- function(fam, z) {
     code <- switch(fam, Binomial = 0L, QBD2 = 1L, BetaBinomial = 2L, QPD2 = 3L)
     Z <- if (z) Z_s else one
-    function(par, maxit = control$maxit, warm = FALSE) {
+    # `known` concerns kinks of the likelihood, which these models do not have
+    function(par, maxit = control$maxit, warm = FALSE, known = -Inf) {
       qpd2_fit_cpp(
         par_init = par, y = y, size = size, X = X, Z_s = Z, offset = off,
         model_code = code, link_code = link_code,

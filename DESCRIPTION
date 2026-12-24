@@ -28,7 +28,8 @@ Imports:
     Rcpp,
     lagrangedist (>= 0.1.0),
     stats,
-    graphics
+    graphics,
+    utils
 LinkingTo:
     Rcpp,
     RcppArmadillo,
@@ -36,6 +37,7 @@ LinkingTo:
 Suggests:
     AER,
     aod,
+    car,
     gamlss.data,
     numDeriv,
     testthat (>= 3.1.5)
