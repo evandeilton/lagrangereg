@@ -10,142 +10,22 @@
 #include <vector>
 
 // LKD log-probabilities with their derivatives in (mu, phi, beta), 0 <= beta < 1.
-// Probabilities, normalizers and supports come from lagrangedist::lkd::Law and Kernel. The score of
-// the truncated law needs expectations of the score over the support: a sum over the counts, or, for
-// large supports, Gaussian rules for equally spaced points, whose cost grows with the logarithm of
-// the support size.
+// Probabilities, normalizers and supports come from lagrangedist::lkd::Law and Kernel, and the derivatives
+// at one count, or at a real node of a Gaussian rule, from derivs_orth_real. The score of the truncated law
+// needs expectations of the score over the support: a sum over the counts, or, for large supports, Gaussian
+// rules for equally spaced points, whose cost grows with the logarithm of the support size.
 namespace lkdlarge {
 
 using lagrangedist::lkd::Kernel;
 using lagrangedist::lkd::Law;
 using lagrangedist::lkd::ObsDerivs;
 using lagrangedist::lkd::TruncEval;
-using lagrangedist::detail::DD;
-using lagrangedist::detail::LinearProdEval;
+using lagrangedist::lkd::VanishingFactor;
+using lagrangedist::lkd::derivs_orth_real;
 
 const double kInfinity = std::numeric_limits<double>::infinity();
 
 const double kSwitch = 1000.0;  // support points above which the quadrature is used
-
-// Sums over j = 1, ..., k - 1 of log(A + j h), j^s / (A + j h)^r, continued to real k > 2 (h >= 0)
-inline LinearProdEval linear_prod(double A, double h, double k, int order) {
-  LinearProdEval out{true, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
-  const double m = k - 1.0;
-  if (!(A + h > 0.0)) { out.valid = false; return out; }
-  if (h == 0.0) {
-    out.s0 = m * std::log(A);
-    if (order >= 1) { out.s10 = m / A; out.s11 = 0.5 * k * m / A; }
-    if (order >= 2) {
-      const double iA2 = 1.0 / (A * A);
-      out.s20 = m * iA2;
-      out.s21 = 0.5 * k * m * iA2;
-      out.s22 = m * k * (2.0 * k - 1.0) / 6.0 * iA2;
-    }
-    return out;
-  }
-  const double z = A / h;
-  if (z < 2.0 * k) {
-    using lagrangedist::detail::digamma_cpp;
-    using lagrangedist::detail::trigamma_cpp;
-    out.s0 = m * std::log(h) + std::lgamma(z + k) - std::lgamma(z + 1.0);
-    if (order >= 1) {
-      out.s10 = (digamma_cpp(z + k) - digamma_cpp(z + 1.0)) / h;
-      out.s11 = m / h - z * out.s10;
-    }
-    if (order >= 2) {
-      out.s20 = (trigamma_cpp(z + 1.0) - trigamma_cpp(z + k)) / (h * h);
-      out.s21 = out.s10 / h - z * out.s20;
-      out.s22 = m / (h * h) - 2.0 * z * out.s10 / h + z * z * out.s20;
-    }
-    return out;
-  }
-  // Slowly varying factors (relative change below 0.5): midpoint Euler-Maclaurin formula,
-  // sum f(j) = int_{1/2}^{k-1/2} f - [f'(k - 1/2) - f'(1/2)] / 24, with 8-point Gauss-Legendre
-  static const double gx[4] = {0.1834346424956498, 0.5255324099163290, 0.7966664774136267, 0.9602898564975363};
-  static const double gw[4] = {0.3626837833783620, 0.3137066458778873, 0.2223810344533745, 0.1012285362903763};
-  const double half = 0.5 * m, mid = 0.5 * k;
-  for (int q = 0; q < 8; ++q) {
-    const double x = mid + ((q & 1) ? half : -half) * gx[q >> 1];
-    const double w = half * gw[q >> 1], t = 1.0 / (A + h * x);
-    out.s0 += w * std::log(A + h * x);
-    out.s10 += w * t;
-    out.s11 += w * x * t;
-    out.s20 += w * t * t;
-    out.s21 += w * x * t * t;
-    out.s22 += w * x * x * t * t;
-  }
-  for (int e = 0; e < 2; ++e) {
-    const double x = e ? k - 0.5 : 0.5, sg = (e ? -1.0 : 1.0) / 24.0, t = 1.0 / (A + h * x), t2 = t * t;
-    out.s0 += sg * h * t;
-    out.s10 -= sg * h * t2;
-    out.s11 += sg * A * t2;
-    out.s20 -= sg * 2.0 * h * t2 * t;
-    out.s21 += sg * (A - h * x) * t2 * t;
-    out.s22 += sg * 2.0 * A * x * t2 * t;
-  }
-  return out;
-}
-
-// Smallest factor E = A(y) + beta of the mass function, with its gradient and Hessian in (mu, phi, beta)
-struct LastFactor {
-  double E, g[3], h[6];
-};
-
-// Log-PMF and derivatives in (mu, phi, beta) at a count y, or at a real y > 32. The smallest factor
-// E = A(y) + beta, A(y) = a + b y, comes from the kernel with full relative accuracy: it vanishes at
-// the end of the support, where 1 / E dominates the derivatives. With `factor`, for y >= 2, the
-// derivatives are those of log P - log E, and `factor` receives E.
-inline ObsDerivs derivs(double y, const Kernel& kernel, int order, LastFactor* factor = nullptr) {
-  using namespace lagrangedist::lkd;
-  ObsDerivs out{};
-  out.valid = false;
-  out.ll = kernel.logpmf(y);
-  if (std::isnan(out.ll) || (y >= 2.0 && out.ll == -kInfinity)) return out;
-  out.valid = true;
-  if (order < 1) return out;
-
-  const double mu = kernel.mu, phi = kernel.phi, beta = kernel.bi;
-  const double omb = 1.0 - beta, w = std::sqrt(omb / phi), ind = (y >= 1.0) ? 1.0 : 0.0;
-  const double A = (y >= 1.0) ? kernel.point(y).A : mu * w;
-  // Sums over j = 1, ..., y - 1 of j^s / (A + beta j)^r, written with the factors E + beta i, i = j - 1
-  LinearProdEval ev{true, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
-  if (y >= 2.0) {
-    const double E = (kernel.b < 0.0) ? kernel.near(DD{y, 0.0}, 1) : A + beta;
-    const LinearProdEval t = (y > kSwitch || y != std::floor(y))
-      ? linear_prod(E, beta, y - 1.0, order)
-      : lagrangedist::detail::eval_linear_prod(E, beta, static_cast<int>(y) - 1, order);
-    if (!t.valid || !(E > 0.0)) { out.valid = false; return out; }
-    if (factor != nullptr) factor->E = E;
-    ev.s10 = (factor != nullptr ? 0.0 : 1.0 / E) + t.s10;
-    ev.s11 = ev.s10 + t.s11;
-    ev.s20 = (factor != nullptr ? 0.0 : 1.0 / (E * E)) + t.s20;
-    ev.s21 = ev.s20 + t.s21;
-    ev.s22 = ev.s20 + 2.0 * t.s21 + t.s22;
-  }
-
-  const double r = mu - y, wp = -w / (2.0 * phi), wb = -w / (2.0 * omb);
-  const double Ap = r * wp, Ab = r * wb - y, C = psi(beta) + ev.s10, d1 = dpsi(beta);
-  if (factor != nullptr) {
-    const double eg[3] = {w, Ap, Ab + 1.0};
-    const double eh[6] = {0.0, wp, wb, r * 0.75 * w / (phi * phi), r * 0.25 * w / (phi * omb), -r * 0.25 * w / (omb * omb)};
-    std::copy(eg, eg + 3, factor->g);
-    std::copy(eh, eh + 6, factor->h);
-  }
-  out.g_mu = ind / mu + w * C;
-  out.g_phi = -0.5 * ind / phi + Ap * C;
-  out.g_beta = -0.5 * ind / omb + Ab * C + A * d1 + ev.s11;
-  if (order < 2) return out;
-
-  const double cb = d1 - Ab * ev.s20 - ev.s21;
-  out.h_mumu = -ind / (mu * mu) - w * w * ev.s20;
-  out.h_muphi = wp * C - w * Ap * ev.s20;
-  out.h_mubeta = wb * C + w * cb;
-  out.h_phiphi = 0.5 * ind / (phi * phi) + r * 0.75 * w / (phi * phi) * C - Ap * Ap * ev.s20;
-  out.h_phibeta = r * 0.25 * w / (phi * omb) * C + Ap * cb;
-  out.h_betabeta = -0.5 * ind / (omb * omb) - r * 0.25 * w / (omb * omb) * C + 2.0 * Ab * d1
-                   + A * d2psi(beta) - (Ab * Ab * ev.s20 + 2.0 * Ab * ev.s21 + ev.s22);
-  return out;
-}
 
 // Mass, means and covariances of (x, score) and mean Hessian over a set of counts
 struct Moments {
@@ -234,7 +114,7 @@ struct Summation {
     if (lagrangedist::detail::interrupted(static_cast<unsigned>(n))) check_interrupt();
   }
   void add(Moments& s, double x, double weight) const {
-    const ObsDerivs d = derivs(x, law.k, order);
+    const ObsDerivs d = derivs_orth_real(x, law.k, order);
     s.add(x, weight * std::exp(law.normalized(x, d.ll)), d);
   }
   Moments exact(double lo, double hi) {
@@ -345,7 +225,7 @@ struct TruncMoments {
     bool done = false;
     // The PMF need not be smooth in x near the origin
     for (; lo <= single && s.ok && !done; lo += 1.0) {
-      const ObsDerivs u = derivs(lo, law.k, order);
+      const ObsDerivs u = derivs_orth_real(lo, law.k, order);
       const double p = mass(lo, u.ll);
       s.add(lo, p, u);
       const double lp = one_pass ? u.ll - ref - std::log1p(rest) : law.normalized(lo, u.ll);
@@ -376,22 +256,23 @@ struct TruncMoments {
   }
 
 private:
-  // Last count, with probability p = kappa E and score U = e / E + v, e the gradient of its last factor E.
+  // Last count, with probability p = kappa E and score U = e / E + v, e the gradient of the factor E that
+  // vanishes at the support end; kappa = 0 where derivs_orth_real leaves no factor out.
   // With Q = 1 - p, r = v - E0[U] and moments E0 over the other counts,
   //   E[U] = E0[U] + kappa e + p r,
   //   E[H] + Cov(U) = Q (E0[H] + Cov0(U)) + kappa (E'' + Q (e r' + r e')) - kappa^2 e e' + p (F + Q r r'),
   // F the Hessian of log P - log E: the terms -+ kappa e e' / E of E[H] and Cov(U) cancel exactly.
   template <class M>
   void add_last(Moments& s, double x, M& mass) {
-    LastFactor f;
-    const ObsDerivs d = derivs(x, law.k, order, &f);
+    VanishingFactor f{};
+    const ObsDerivs d = derivs_orth_real(x, law.k, order, true, &f);
     if (!d.valid) {
       // Below the smallest double the last probability is zero
       return;
     }
     double p = mass(x, d.ll);
     const double total = s.mass + p;
-    const double kappa = p / f.E / total, Q = s.mass / total;
+    const double kappa = (f.f > 0.0) ? p / f.f / total : 0.0, Q = s.mass / total;
     p /= total;
     const double v[3] = {d.g_mu, d.g_phi, d.g_beta};
     const double F[6] = {d.h_mumu, d.h_muphi, d.h_mubeta, d.h_phiphi, d.h_phibeta, d.h_betabeta};
@@ -421,7 +302,7 @@ inline TruncEval eval_trunc(int y, const TruncMoments& M) {
   out.t_used = (M.law.xm < kInf) ? to_count(M.law.xm) : -1;
   if (std::isnan(out.ll_trunc) || out.ll_trunc == -kInfinity) return out;
   if (M.order < 1) { out.valid = true; return out; }
-  const ObsDerivs d = derivs(dy, M.law.k, M.order);
+  const ObsDerivs d = derivs_orth_real(dy, M.law.k, M.order);
   if (!d.valid) return out;
   out.valid = true;
   out.g_mu = d.g_mu - M.g[0];

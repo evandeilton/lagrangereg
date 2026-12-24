@@ -127,7 +127,7 @@ ltr::Eval eval_lkd(const arma::vec& par, const LKDData& D, int order, double mu_
       q[0] = t.h_mumu; q[1] = t.h_muphi; q[2] = t.h_mubeta;
       q[3] = t.h_phiphi; q[4] = t.h_phibeta; q[5] = t.h_betabeta;
     } else {
-      const ObsDerivs t = lkdlarge::derivs(yi, Kernel(mui, phi, be, yi), order);
+      const ObsDerivs t = derivs_orth(yi, Kernel(mui, phi, be, yi), order);
       if (!t.valid) return E;
       l = t.ll;
       r[0] = t.g_mu; r[1] = t.g_phi; r[2] = t.g_beta;

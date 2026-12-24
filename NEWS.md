@@ -6,6 +6,8 @@
 * The truncated form is used exactly when `phi < phi_min(beta)`, and a maximum at
   a support change is verified by its one-sided scores (convergence code 5).
   A log-likelihood that increases up to `beta = 1` gives code 7.
+* Scores and Hessians of `lkdreg()` keep their accuracy at large means and as `beta`
+  approaches 0; they are computed by the closed forms of 'lagrangedist'.
 * `qpdreg()`: quasi-Polya type II, quasi-binomial type II, beta-binomial and
   binomial regression for bounded counts.
 * `lagrangereg()`: common entry point for both, with `update()` support.
