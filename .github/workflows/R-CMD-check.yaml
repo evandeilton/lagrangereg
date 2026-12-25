@@ -40,8 +40,10 @@ jobs:
 
       - uses: r-lib/actions/setup-r-dependencies@v2
         with:
+          # lagrangedist is not in a package repository; it is resolved with the package's own dependencies
           extra-packages: any::rcmdcheck, github::evandeilton/lagrangedist
           needs: check
+          install-pandoc: false
 
       - uses: r-lib/actions/check-r-package@v2
         with:
