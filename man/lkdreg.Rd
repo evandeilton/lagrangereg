@@ -307,6 +307,7 @@ c(mu = fit$mu[1], phi = fit$phi[1], logLik = fit$logLik,
   code = fit$convergence)
 c(model.mean = fitted(fit)[1], sample.mean = mean(y))
 
+\donttest{
 # Physician office visits of persons aged 66 and over in the US National
 # Medical Expenditure Survey of 1987-1988 (Deb and Trivedi, 1997)
 if (requireNamespace("AER", quietly = TRUE)) {
@@ -347,6 +348,7 @@ if (requireNamespace("AER", quietly = TRUE)) {
   print(lrtest(pois, gp))
   r <- residuals(zi, type = "quantile", seed = 1)
   print(summary(r))
+}
 }
 
 }
