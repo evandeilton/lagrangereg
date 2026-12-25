@@ -309,3 +309,25 @@ test_that("the search continues from a kink for large totals", {
   expect_gt(f$logLik, -88.8799)
   expect_identical(as.integer(f$convergence), 5L)
 })
+
+test_that("a search that meets predictors above the range of exp() ends at a verified point", {
+  set.seed(10)
+  x <- rnorm(30)
+  z <- rnorm(30)
+  y <- rpois(30, exp(-1 + 0.4 * x))
+  f <- lkdreg(y ~ x, formula.zi = ~1, family = "LKD")
+  expect_equal(f$convergence, 7L)
+  expect_gte(f$logLik, -17.3974551425 - 1e-6)
+  expect_true(all(abs(coef(f)) <= 300))
+})
+
+test_that("a truncation point at the end of the int range does not change a fit", {
+  set.seed(3)
+  y <- rnbinom(40, 2, mu = 3)
+  f <- lkdreg(y ~ 1, family = "GPD")
+  expect_equal(f$convergence, 0L)
+  g <- lkdreg(y ~ 1, family = "GPD", t.cap = .Machine$integer.max)
+  expect_equal(g$convergence, 0L)
+  expect_equal(g$logLik, f$logLik, tolerance = 1e-10)
+  expect_equal(coef(g), coef(f), tolerance = 1e-6)
+})

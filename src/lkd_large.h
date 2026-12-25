@@ -322,7 +322,7 @@ class MomentCache {
 public:
   const TruncMoments& get(double mu, double phi, double beta, int order, int t_cap) {
     const std::size_t h = std::hash<double>()(mu) ^ (std::hash<double>()(phi) * 1099511628211u) ^
-      static_cast<std::size_t>(t_cap + 1);
+      (static_cast<std::size_t>(t_cap) + 1u);
     Slot& s = slots_[(h ^ (h >> 17) ^ (h >> 41)) % kSlots];
     if (!s.used || s.mu != mu || s.phi != phi || s.beta != beta || s.t_cap != t_cap || s.m.order != order) {
       s.m = TruncMoments(mu, phi, beta, order, t_cap);

@@ -10,7 +10,7 @@
 #' ## Distribution
 #' With \eqn{n}{n} trials, mean proportion \eqn{p}{p}, \eqn{q = 1 - p}{q = 1 - p}
 #' and dispersion parameters \eqn{s}{s} and \eqn{r}{r}, the quasi-Polya
-#' distribution of type II (Consul and Famoye, 2006, Section 4.5) is, as in
+#' distribution of type II (Consul and Famoye, 2006, Section 4.7) is, as in
 #' [lagrangedist::dqpd2()],
 #' \deqn{P(y) = {n \choose y} p^{I(y \ge 1)} q^{I(y \le n - 1)}
 #'   \frac{A_y B_{n-y}}{\prod_{j=1}^{n-1} (1 + n s + j r)},

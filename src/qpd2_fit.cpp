@@ -3,6 +3,7 @@
 #define ARMA_DONT_USE_OPENMP
 #include <RcppArmadillo.h>
 #include <lagrangedist.h>
+#include <cstdint>
 #include "newton_tr.h"
 #ifdef _OPENMP
 #include <omp.h>
@@ -709,8 +710,9 @@ List qpd2_scoring_rules_cpp(const arma::ivec& y,
     double br_i = 0.0;
     double rps_i = 0.0;
     double cdf = 0.0;
-    for (int k = 0; k <= ni; ++k) {
-      const double pk = std::exp(qpd2_logpmf_scalar(k, ni, prob[i], s[i], r[i], false));
+    // 64 bits, since k ends at n + 1
+    for (std::int64_t k = 0; k <= ni; ++k) {
+      const double pk = std::exp(qpd2_logpmf_scalar(static_cast<int>(k), ni, prob[i], s[i], r[i], false));
       const double ind_eq = (k == yi) ? 1.0 : 0.0;
       br_i += (pk - ind_eq) * (pk - ind_eq);
       cdf += pk;
