@@ -242,8 +242,9 @@
 #'   print(c(BetaBinomial = bb$convergence, QBD2 = qbd$convergence,
 #'           QPD2 = qpd$convergence))
 #'   # Code 7 for QPD2: the predictor of s runs to -Inf, so that s is at the
-#'   # lower limit -m_tau(p)/n of the softmin link. This is a supremum on the edge of the parameter space,
-#'   # not an interior maximum, and s:(Intercept) has no standard error
+#'   # lower limit -m_tau(p)/n of the softmin link. This is a supremum on the
+#'   # edge of the parameter space, not an interior maximum, and
+#'   # s:(Intercept) has no standard error
 #'   print(qpd$message)
 #'   print(summary(qpd))
 #'   r <- residuals(qbd, type = "quantile", seed = 1)
