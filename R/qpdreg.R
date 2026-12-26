@@ -92,7 +92,16 @@
 #' (\eqn{r = 0}{r = 0}) and Beta-Binomial (\eqn{s = 0}{s = 0}) within QPD-II, a
 #' constant dispersion submodel within `formula.s` (when it contains the
 #' constant), and Binomial within all families. This does not imply that the
-#' global maximum is found.
+#' global maximum is found. With `link.s = "identity"` and a constant in
+#' `formula.s`, the QPD-II is also started next to the faces of the admissible
+#' region, where a sample without one of the counts 0 and `size` can have its
+#' maximum (code 4) far from the Quasi-Binomial II fit. For some samples the
+#' log-likelihood increases along a face without attaining a maximum; the fit
+#' then ends with a very large \eqn{r}{r} and code 6. These starts use the
+#' mean coefficients of the Quasi-Binomial II fit, and with covariates in
+#' `formula` a maximum on a face can still be missed. The other links of
+#' \eqn{s}{s} have no such starts, and a maximum of this kind, which they
+#' reach with a negative \eqn{r}{r}, can be missed.
 #'
 #' ## Data
 #' The response is a two-column matrix of non-negative integers, successes and
@@ -387,6 +396,50 @@ qpdreg <- function(formula,
     out
   }
 
+  # Starts next to the faces for an identity link of s, from a QBD-II solution w: a maximum there can lie
+  # far from every solution with r near 0. run: the engine of the model.
+  face_starts <- function(w, z, run) {
+    k <- if (z) ps else 1L
+    up <- if (z) const_s else 1.0
+    # Observations with fewer than three trials do not separate r from s
+    use <- size >= 3L
+    if (link.s != "identity" || is.null(up) || !any(use)) return(list())
+    pr <- mean_prob(as.vector(X %*% w[seq_len(px)] + off), link)
+    s0 <- as.vector((if (z) Z_s else one) %*% w[px + seq_len(k)])
+    low <- pmin(pr$p, pr$q)
+    unit <- 1.0 / mean(size[use])
+    # Point near the face for a shift a of the midpoint u = s + r / 2 of w, where min(p, q) + size * s + r > 0
+    # bounds r by top = (min(p, q) + size * u) / (size / 2 - 1)
+    point <- function(a) {
+      top <- min(((low + size * (s0 + a)) / (size / 2 - 1.0))[use])
+      if (!is.finite(top) || top <= 0.0) return(NULL)
+      v <- w
+      v[px + seq_len(k)] <- v[px + seq_len(k)] + up * (a - 0.999 * top / 2)
+      c(v, r_of(0.999 * top))
+    }
+    value <- function(a) {
+      v <- point(a)
+      if (is.null(v)) return(-Inf)
+      f <- run(v, maxit = 0L)
+      if (isTRUE(f$valid) && is.finite(f$ll)) f$ll else -Inf
+    }
+    # Shifts: none, then a geometric grid up to 128 / mean(size)
+    shifts <- c(0.0, 0.25 * unit * 2^seq(0.0, 9.0, by = 0.5))
+    val <- vapply(shifts, value, 0)
+    n <- length(val)
+    # The two best local maxima over the grid, each refined between its neighbors
+    peak <- which(val > -Inf & val >= c(-Inf, val[-n]) & val >= c(val[-1L], -Inf))
+    peak <- utils::head(peak[order(-val[peak])], 2L)
+    best <- vapply(peak, function(i) {
+      lo <- shifts[max(i - 1L, 1L)]
+      hi <- shifts[min(i + 1L, n)]
+      o <- stats::optimize(value, c(lo, hi), maximum = TRUE, tol = 1e-3 * (hi - lo))
+      if (o$objective > val[i]) o$maximum else shifts[i]
+    }, 0)
+    # Two fixed shifts reach maxima that the profile at the mean coefficients of w does not show
+    Filter(Negate(is.null), lapply(c(best, 2.0 * unit, 16.0 * unit), point))
+  }
+
   solved <- list()
   solve_model <- function(fam, z) {
     key <- paste(fam, z)
@@ -447,6 +500,7 @@ qpdreg <- function(formula,
         if (link.s == "identity" && !is.null(up)) v[px + seq_len(k)] <- v[px + seq_len(k)] - up * e / 2
         starts <- c(starts, list(c(v, r_of(e))))
       }
+      starts <- c(starts, face_starts(w, z, engine(fam, z)))
       if (!is.null(up)) {
         near <- switch(link.s, identity = 1e-3, log = -4.0, 0.05)
         for (e in c(near, if (link.s != "log") -near)) {

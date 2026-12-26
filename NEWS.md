@@ -12,6 +12,9 @@
   binomial regression for bounded counts.
 * `qpdreg()` reports the QPD-II solution with `r >= 0` where the link of `s` can
   represent it, and `r = 0` exactly when the maximum is at the singular point.
+* `qpdreg(family = "QPD2")` with an identity link for `s` also searches next to
+  the faces of the admissible region, where the maximum lies for some samples
+  without one of the counts 0 and `size`.
 * Zero-inflated truncated fits of `lkdreg()` are also started from laws that give
   probability one to the zeros beyond the most extreme positive count. Their search
   centers the columns of `formula`, each by its own mean; the coefficients are those

@@ -309,3 +309,15 @@ test_that("reference maxima are reached on published data sets", {
   expect_gte(q$logLik, qpdreg(fa, data = a, family = "QBD2")$logLik - 1e-6)
   expect_gte(q$logLik, qpdreg(fa, data = a, family = "BetaBinomial")$logLik - 1e-6)
 })
+
+test_that("QPD-II with identity links reaches a maximum on a face far from the QBD-II fit", {
+  # No zero among the counts: the maximum has P(0) = 0, with r about 13.5
+  y <- rep(1:8, c(3, 7, 6, 4, 6, 8, 2, 4))
+  d <- data.frame(y = y, f = 8 - y)
+  q0 <- qpdreg(cbind(y, f) ~ 1, data = d, family = "QBD2", link.s = "identity")
+  q1 <- qpdreg(cbind(y, f) ~ 1, data = d, family = "QPD2", link.s = "identity")
+  expect_equal(q1$convergence, 4L)
+  expect_gt(as.numeric(logLik(q1)), -82.17558)
+  expect_gt(as.numeric(logLik(q1)) - as.numeric(logLik(q0)), 1.9)
+  expect_equal(unname(q1$r[1]), 13.537, tolerance = 1e-3)
+})

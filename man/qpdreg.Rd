@@ -201,7 +201,16 @@ these submodels fitted with the same data, links and settings: Quasi-Binomial II
 (\eqn{r = 0}{r = 0}) and Beta-Binomial (\eqn{s = 0}{s = 0}) within QPD-II, a
 constant dispersion submodel within \code{formula.s} (when it contains the
 constant), and Binomial within all families. This does not imply that the
-global maximum is found.
+global maximum is found. With \code{link.s = "identity"} and a constant in
+\code{formula.s}, the QPD-II is also started next to the faces of the admissible
+region, where a sample without one of the counts 0 and \code{size} can have its
+maximum (code 4) far from the Quasi-Binomial II fit. For some samples the
+log-likelihood increases along a face without attaining a maximum; the fit
+then ends with a very large \eqn{r}{r} and code 6. These starts use the
+mean coefficients of the Quasi-Binomial II fit, and with covariates in
+\code{formula} a maximum on a face can still be missed. The other links of
+\eqn{s}{s} have no such starts, and a maximum of this kind, which they
+reach with a negative \eqn{r}{r}, can be missed.
 }
 
 \subsection{Data}{
