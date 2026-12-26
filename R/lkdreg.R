@@ -136,6 +136,26 @@
 #' below the supremum, and the coefficients reproduce it only at full precision:
 #' rounded values of coefficients at a bound do not define the same law.
 #'
+#' In a zero-inflated truncated fit a covariate can separate zeros from the positive
+#' counts: all observations beyond the most extreme positive count are zeros. The
+#' log-likelihood can then increase as the slope of this covariate diverges, and its
+#' supremum is not attained. A fit that reaches this limit is reported at the lower bound
+#' \eqn{\log \mu = -300}{log mu = -300} of the mean predictor, and some fits also reach
+#' the upper bound 30. The convergence code is usually 7; an unfinished search has code
+#' 1 or 3, with a warning. Its `logLik` depends on that bound and is not above the
+#' supremum; `at.bound` is `TRUE` where it still rises across the bound. The count
+#' distribution puts nearly all its probability on a single count at most observations,
+#' and the coefficients and `mu` have no interpretation as in a regular fit. The mean
+#' coefficients have no Wald standard error; at a support change no parameter has one.
+#'
+#' A zero-inflated GPD or LKD fit with `regime = "auto"` or `"truncated"`, without
+#' `t.cap` and with the constant in the mean submodel, is searched with the columns of
+#' the design of `formula` centered, each by its own mean, and the coefficients are
+#' returned for the covariates as given. An interaction or a power is a column of its
+#' own, and the covariates of `formula.phi` and `formula.zi` are not centered. The
+#' solution found can therefore depend on the origin of a covariate that enters in one of
+#' these ways.
+#'
 #' The predictors are restricted to \eqn{[-300, 30]}{[-300, 30]} for
 #' \eqn{\log \mu}{log mu} and for the NB1 dispersion, \eqn{[-30, 30]}{[-30, 30]}
 #' for \eqn{\log \phi}{log phi} and `eta.beta`, and \eqn{[-10^5, 10^5]}{[-1e5, 1e5]}
@@ -230,8 +250,9 @@
 #'   `eta.beta` is at its lower bound.}
 #' \item{wald}{list used for the covariance matrix: `code`, logical vectors
 #'   `affected` (parameters with undefined standard error) and `dropped`
-#'   (parameters held fixed in the inversion), and `wall.curvature` (matrix, or
-#'   `NULL`).}
+#'   (parameters held fixed in the inversion), `wall.curvature` (matrix, or
+#'   `NULL`) and `free` (basis of the directions tangent to the active predictor
+#'   bounds, for the zero-inflated truncated fits in centered covariates, or `NULL`).}
 #' \item{y, X, Z.phi, V.zi, offset}{response, design matrices and offset.}
 #' \item{terms, formula, formula.phi, formula.zi, model}{terms of the mean
 #'   submodel, formulas, and model frame with the variables of all submodels.}
@@ -391,6 +412,22 @@ lkdreg <- function(formula,
     stop("The response has counts above `t.cap`, which have probability zero.", call. = FALSE)
   }
 
+  # In a zero-inflated truncated fit a combination of the covariates can separate zeros from the positive counts,
+  # and the predictors then change by hundreds between observations. All the fits of the search use centered
+  # columns of X, and the solution is written in the coefficients of the design D of the user.
+  D <- X
+  const_x <- constant_coef(X)
+  origin <- NULL
+  separated <- list()
+  if (has_zi && family %in% c("GPD", "LKD") && regime != "full" && is.null(t.cap) && !is.null(const_x)) {
+    origin <- centering(X, const_x)
+    if (!is.null(origin)) {
+      X <- sweep(X, 2L, origin$center)
+      const_x <- origin$unit
+    }
+    separated <- separation_starts(y, X, off, const_x)
+  }
+
   # Poisson regression and the Pearson dispersion supply the starting values
   pois_fit <- glm.fit(X, y, offset = off, family = poisson())
   gamma0 <- unname(coef(pois_fit))
@@ -401,7 +438,6 @@ lkdreg <- function(formula,
   # A model is given by its family, the use of the covariates of phi (z), the inflation part
   # (v: 0 none, 1 constant, 2 with covariates) and the regime. Each model starts from the
   # solutions of its submodels, so its log-likelihood is never below theirs.
-  const_x <- constant_coef(X)
   const_z <- constant_coef(Z_phi)
   const_v <- if (has_zi) constant_coef(V_zi) else NULL
   one <- matrix(1.0, n, 1L)
@@ -441,6 +477,9 @@ lkdreg <- function(formula,
     nc <- px + if (m$fam == "Poisson") 0L else ncol(Z) + (m$fam == "LKD")
     code <- switch(m$fam, Poisson = 0L, GPD = 1L, NB1 = 2L, LKD = 3L)
     reg <- switch(m$regime, auto = 0L, full = 1L, truncated = 2L)
+    # Only the fits of the zero-inflated truncated models are reported
+    back <- if (m$v > 0L && m$regime != "full" && m$fam %in% c("GPD", "LKD")) origin
+    A <- if (is.null(back)) X else D
     # EM iterations help only when the inflation part was not fitted jointly with the counts
     function(par, maxit = control$maxit, warm = FALSE, known = -Inf) {
       em <- if (!warm && maxit > 0L && isTRUE(attr(par, "em"))) 2L else 0L
@@ -448,8 +487,11 @@ lkdreg <- function(formula,
         lkd_fit_cpp(par, y, X, Z, off, code, reg, tc,
                     maxit, control$reltol, control$gradtol, control$trace, limit, known)
       } else {
-        zilkd_fit_cpp(par[seq_len(nc)], par[-seq_len(nc)], y, X, Z, V, off, code, reg, tc,
-                      maxit, control$reltol, control$gradtol, em, control$trace)
+        f <- zilkd_fit_cpp(par[seq_len(nc)], par[-seq_len(nc)], y, A, Z, V, off, code, reg, tc,
+                           maxit, control$reltol, control$gradtol, em, control$trace, back$center, back$unit)
+        # The search goes on from the centered coefficients: they stay exactly on the active bounds
+        if (!is.null(back)) f[c("par", "reported")] <- f[c("searched", "par")]
+        f
       }
     }
   }
@@ -520,6 +562,13 @@ lkdreg <- function(formula,
       if (m$v == 1L) {
         nest(c(w[c("g", "d", "b")], list(a = -30.0)))
         for (a in unique(c(qlogis(pi0), if (pi0 > 0.1) -3.0))) add(c(w[c("g", "d", "b")], list(a = a)), em = TRUE)
+        if (m$fam == "GPD" && m$regime != "full" && !m$z) {
+          for (s in separated) {
+            # Worth a run only where the counts agree with the degenerate laws
+            f <- engine(m)(s, maxit = 0L)
+            if (isTRUE(f$valid) && f$ll > attr(w, "ll")) starts <- c(starts, list(structure(s, keep = TRUE)))
+          }
+        }
       } else {
         for (a in zi_starts) {
           add(c(w[c("g", "d", "b")], list(a = a)), em = TRUE, keep = isTRUE(attr(a, "separation")))
@@ -616,6 +665,10 @@ lkdreg <- function(formula,
   fit <- solve_model(list(fam = family, z = family != "Poisson" && pphi > 1L,
                           v = if (!has_zi) 0L else if (pv == 1L && all(V_zi == 1.0)) 1L else 2L,
                           regime = regime))
+  if (!is.null(origin)) {
+    fit$par <- fit$reported
+    X <- D
+  }
 
   if (!has_zi) {
     par_hat <- as.vector(fit$par)

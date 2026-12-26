@@ -51,8 +51,7 @@ at_nested <- function(e, fits, wall = NULL) {
     return(e)
   }
   f <- fits[[which.max(vapply(fits, `[[`, 0, "ll"))]]
-  f$par <- e$par
-  f$ll <- e$ll
+  for (part in intersect(c("par", "reported", "count.par", "alpha", "ll"), names(e))) f[[part]] <- e[[part]]
   f
 }
 
@@ -185,6 +184,54 @@ truncated_starts <- function(fit) {
   out
 }
 
+# Columns that are not constant, up to rounding and in any unit
+varying <- function(X) apply(X, 2L, function(v) diff(range(v)) > 1e-10 * max(abs(v)))
+
+# Centers of the columns of a design with a constant, and unit with X unit = 1 exactly and zeros in the
+# centered columns. NULL when there is nothing to center.
+centering <- function(X, const_x) {
+  if (is.null(const_x)) return(NULL)
+  size <- apply(abs(X), 2L, max)
+  # Weights of the constant at rounding level are zeros
+  free <- abs(const_x) * size < 1e-8
+  move <- free & varying(X)
+  if (!any(move)) return(NULL)
+  unit <- numeric(ncol(X))
+  own <- X[, !free, drop = FALSE]
+  unit[!free] <- if (ncol(own) == 1L) 1.0 / own[1L] else qr.coef(qr(own), rep(1.0, nrow(X)))
+  if (!all(is.finite(unit)) || max(abs(X %*% unit - 1.0)) > 1e-12) return(NULL)
+  list(center = unname(ifelse(move, colMeans(X), 0.0)), unit = unit)
+}
+
+# Starts of the zero-inflated truncated GPD, as (mean coefficients, log(phi), logit(pi)): a slope close to the
+# bound -300 of the mean predictor gives P(0) = 1 to the zeros that a covariate separates from the positive counts.
+separation_starts <- function(y, X, offset, const_x) {
+  vary <- which(varying(X))
+  if (length(vary) > 3L) return(list())
+  out <- list()
+  for (j in vary) for (sgn in c(-1.0, 1.0)) {
+    v <- sgn * X[, j]
+    # Values closer than `tie` are the same covariate value
+    tie <- 1e-8 * diff(range(v))
+    cut <- min(v[y > 0L], Inf)
+    if (!is.finite(cut) || !any(v < cut - tie)) next
+    top <- which.max(v)
+    # Between the last count of the law at the largest mean and the next one
+    high <- log(max(y[v > v[top] - tie], 1) + 0.5) - offset[top]
+    slope <- (high + 270.0) / (v[top] - min(v))
+    # Even odds of the counts 0 and 1 halfway between the two sides of the separation
+    even <- high - slope * (v[top] - (cut + max(v[v < cut - tie])) / 2)
+    if (even > -1.0) next
+    # At small means the law has support {0, 1} with log{P(1) / P(0)} = log(mu) + log(w) + w - 1, w = phi^(-1/2)
+    w <- uniroot(function(w) log(w) + w - 1.0 + even, c(1.0, 2.0 - even), tol = 1e-8)$root
+    zeros <- mean(y[v >= cut - tie] == 0)
+    g <- (high - slope * v[top]) * const_x
+    g[j] <- g[j] + sgn * slope
+    out <- c(out, list(c(g, -2.0 * log(w), qlogis(max(0.02, min(0.98, zeros))))))
+  }
+  out
+}
+
 # Maximum of the limit law of the LKD as beta -> 1, for counts up to 2. With e = sqrt(1 - beta),
 # mu = 2 u e and phi = 4 e^2 (1 + 2 k e), the truncated law tends as e -> 0 to the law on {0, 1, 2} with
 # P(1) / P(0) = u and P(2) / P(1) = max(u + k, 0) / 2, up to terms of order e; log(u) = X g + offset, k = Z d.
@@ -282,6 +329,56 @@ prefer_limit <- function(best, limit, run, px, up, mean1) {
   best
 }
 
+# The representative with r >= 0 of a QPD-II fit, by P(y | p, s, r) = P(y | p, s + r, -r): an exact change of
+# coordinates, without a new search. A singular solution (code 6) at r = 0 up to rounding is moved to r = 0.
+# is, ir: positions of the coefficients of s and of r; shift: change of the former that adds 1 to s, or to
+# exp(par[is]) with `log_s`; size: largest absolute value in each column of the design of s;
+# run(par, maxit = 0L) evaluates the model.
+nonnegative_r <- function(fit, run, is, ir, shift, log_s, size) {
+  p <- as.vector(fit$par)
+  r <- p[ir]
+  if (r == 0.0) return(fit)
+  slack <- 1e-10 * max(1.0, abs(fit$ll))
+  # The fit at s + h, r1
+  move <- function(h, r1) {
+    q <- p
+    q[is] <- if (log_s) log(max(exp(p[is]) + h, 0.0)) else p[is] + h * shift
+    q[ir] <- r1
+    if (!all(is.finite(q))) return(NULL)
+    e <- run(q, maxit = 0L)
+    if (!isTRUE(e$valid) || e$ll < fit$ll - slack) return(NULL)
+    for (k in c("par", "ll", "grad", "hess", "fisher", "cond.hess")) fit[[k]] <- e[[k]]
+    fit
+  }
+  if (fit$convergence == 6L) {
+    # The log-likelihood is even in r at fixed s + r / 2: with negative curvature along (s, r) = (-1/2, 1) at
+    # r = 0, and a value not below the solution, this point is the maximum
+    f <- move(r / 2, 0.0)
+    if (!is.null(f)) {
+      v <- replace(numeric(length(p)), ir, 1.0)
+      v[is] <- if (log_s) -0.5 * exp(-f$par[is]) else -0.5 * shift
+      if (sum(v * (f$hess %*% v)) < 0.0) return(f)
+    }
+  }
+  if (r > 0.0) return(fit)
+  f <- move(r, -r)
+  if (is.null(f)) return(fit)
+  # s + r mixes both coordinates: the coefficients of s that move with r share its flag
+  # unless their contribution to the constant is at rounding level
+  both <- c(is[abs(shift) * size > 1e-8], ir)
+  if (any(as.logical(fit$affected)[both])) f$affected[both] <- 1L
+  if (any(as.logical(fit$dropped)[both])) f$dropped[ir] <- 1L
+  if (length(fit$hess.wall)) {
+    # Jacobian of the old coordinates in the new ones: s = s' + r', r = -r'
+    J <- diag(length(p))
+    J[ir, ir] <- -1.0
+    J[is, ir] <- if (log_s) exp(-p[is]) else shift
+    if (log_s) J[is, is] <- exp(f$par[is] - p[is])
+    f$hess.wall <- crossprod(J, fit$hess.wall %*% J)
+  }
+  f
+}
+
 # Coefficients b with M b = 1, or NULL when the constant is not in the column space of M
 constant_coef <- function(M) {
   b <- qr.coef(qr(M), rep(1.0, nrow(M)))
@@ -352,6 +449,20 @@ wald_vcov <- function(info, wald, meat = NULL) {
   out <- matrix(NA_real_, p, p, dimnames = dimnames(info))
   if (!wald$code %in% c(0L, 4L, 6L, 7L)) return(out)
   if (wald$code == 4L) info <- info + wald$wall.curvature
+  if (!is.null(wald$free)) {
+    # Covariance N (N' info N)^{-1} N' on the tangent space of the active predictor bounds
+    N <- wald$free
+    A <- crossprod(N, info %*% N)
+    d <- sqrt(abs(diag(A)))
+    A <- A / outer(d, d)
+    if (!all(is.finite(A)) || min(eigen(A, symmetric = TRUE, only.values = TRUE)$values) < 1e-9) return(out)
+    B <- N %*% (chol2inv(chol(A)) / outer(d, d))
+    out[] <- if (is.null(meat)) tcrossprod(B, N) else B %*% crossprod(N, meat %*% N) %*% t(B)
+    out[] <- (out + t(out)) / 2
+    out[wald$affected, ] <- NA_real_
+    out[, wald$affected] <- NA_real_
+    return(out)
+  }
   keep <- !wald$dropped
   A <- info[keep, keep, drop = FALSE]
   d <- sqrt(abs(diag(A)))
@@ -373,7 +484,8 @@ wald_info <- function(fit) {
     code = as.integer(fit$convergence),
     affected = as.logical(fit$affected),
     dropped = as.logical(fit$dropped),
-    wall.curvature = if (length(fit$hess.wall)) fit$hess - fit$hess.wall else NULL
+    wall.curvature = if (length(fit$hess.wall)) fit$hess - fit$hess.wall else NULL,
+    free = if (length(fit$free)) fit$free
   )
 }
 

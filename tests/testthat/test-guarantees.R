@@ -38,7 +38,8 @@ test_that("extreme fitted probabilities and separation are fitted without error"
 })
 
 test_that("all-zero and constant responses return quickly with a documented code", {
-  time <- system.time({
+  # Processor time, which does not depend on the load of the machine
+  time <- sum(system.time({
     for (fam in c("Poisson", "GPD", "NB1", "LKD")) {
       for (y in list(rep(0L, 5), rep(0L, 40), rep(2L, 20))) {
         f <- quiet(lkdreg(y ~ 1, data = data.frame(y = y), family = fam))
@@ -46,7 +47,7 @@ test_that("all-zero and constant responses return quickly with a documented code
         if (all(y == 0L)) expect_gt(f$logLik, -1e-6)
       }
     }
-  })[["elapsed"]]
+  })[-3L], na.rm = TRUE)
   expect_lt(time, 20)
   f <- quiet(qpdreg(cbind(rep(0, 10), rep(5, 10)) ~ 1, family = "QBD2"))
   expect_true(f$convergence %in% c(6L, 7L))
@@ -157,10 +158,65 @@ test_that("r is reported as non-negative wherever the symmetry can be represente
     f <- quiet(qpdreg(cbind(y, size - y) ~ 1, family = "QPD2", link.s = ls, link.r = "identity"))
     s <- f$s[1L]
     r <- f$r[1L]
-    expect_gte(r, 0)
+    # The maximum is the singular point itself
+    expect_identical(r, 0)
     ll <- function(s, r) sum(lagrangedist::dqpd2(y, size, f$fitted.prob, s, r, log = TRUE))
     expect_equal(ll(s, r), f$logLik, tolerance = 1e-10)
-    expect_equal(ll(s + r, -r), f$logLik, tolerance = 1e-10)
+    expect_equal(ll(s + r / 2 + 0.01, -0.02), ll(s + r / 2 - 0.01, 0.02), tolerance = 1e-12)
+  }
+})
+
+test_that("the solution with negative r is mapped to its image without a new search", {
+  set.seed(4)
+  n <- 60L
+  size <- rep(9L, n)
+  x <- rnorm(n)
+  y <- lagrangedist::rqpd2(n, size, plogis(0.3 * x), 0.02, 0.15)
+  X <- Z <- cbind(1, x)
+  run <- function(link_s, Z) function(par, maxit = 500L) {
+    lagrangereg:::qpd2_fit_cpp(par, y, size, X, Z, rep(0, n), 3L, 0L, link_s, 0L, 20, maxit, 1e-10, 1e-8, TRUE, FALSE)
+  }
+  # s + r and -r in place of s and r: values, scores and information follow by the chain rule
+  for (link in c("identity", "log")) {
+    log_s <- link == "log"
+    engine <- if (log_s) run(3L, matrix(1, n, 1)) else run(2L, Z)
+    p <- if (log_s) c(0.1, 0.3, log(0.2), -0.05) else c(0.1, 0.3, 0.2, 0.01, -0.05)
+    is <- if (log_s) 3L else 3:4
+    ir <- length(p)
+    largest <- if (log_s) 1 else apply(abs(Z), 2, max)
+    fit <- engine(p, 0L)
+    fit$convergence <- 0L
+    m <- lagrangereg:::nonnegative_r(fit, engine, is, ir, if (log_s) 1 else c(1, 0), log_s, largest)
+    expect_equal(m$par[ir], 0.05)
+    expect_equal(m$par[3], if (log_s) log(0.15) else 0.15)
+    expect_equal(m$ll, fit$ll, tolerance = 1e-14)
+    J <- diag(ir)
+    J[ir, ir] <- -1
+    J[3, ir] <- if (log_s) 1 / 0.2 else 1
+    if (log_s) J[3, 3] <- 0.15 / 0.2
+    expect_equal(as.vector(m$grad), as.vector(crossprod(J, fit$grad)), tolerance = 1e-10)
+    expect_equal(m$fisher, crossprod(J, fit$fisher %*% J), tolerance = 1e-10)
+    expect_identical(m$convergence, 0L)
+    if (!log_s) {
+      # The slope of s does not move with r: rounding in the constant leaves its flags alone
+      fit$affected <- c(0L, 0L, 1L, 0L, 1L)
+      fit$dropped <- c(0L, 0L, 0L, 0L, 1L)
+      for (shift in list(c(1, 0), c(1, -0x1p-52))) {
+        m <- lagrangereg:::nonnegative_r(fit, engine, is, ir, shift, log_s, largest)
+        expect_equal(m$par[ir], 0.05)
+        expect_identical(m$affected, fit$affected)
+        expect_identical(m$dropped, fit$dropped)
+      }
+      # Two columns that hold the constant share the flag of r, whatever their units
+      flags <- list(par = c(0, 0x1p-37, 0.25, -0.0625), ll = 0, convergence = 7L, affected = c(0L, 0L, 0L, 1L),
+                    dropped = c(0L, 0L, 0L, 1L))
+      same <- function(par, maxit) list(valid = TRUE, ll = 0, par = par)
+      for (unit in c(1, 0x1p33)) {
+        m <- lagrangereg:::nonnegative_r(flags, same, 2:3, 4L, c(1 / unit, 1), FALSE, c(unit, 1))
+        expect_identical(m$affected, c(0L, 1L, 1L, 1L))
+        expect_identical(m$dropped, c(0L, 0L, 0L, 1L))
+      }
+    }
   }
 })
 

@@ -76,7 +76,8 @@
 #' \eqn{r \ge 0}{r >= 0} is reported when the link of \eqn{s}{s} can represent
 #' \eqn{s + r}{s + r}: `link.s = "identity"` with a constant in `formula.s`,
 #' and `link.s = "log"` with constant \eqn{s}{s} and
-#' \eqn{s + r > 0}{s + r > 0}. The other links do not have this symmetry.
+#' \eqn{s + r > 0}{s + r > 0}. A maximum at the singular point of these links has
+#' \eqn{r = 0}{r = 0} exactly. The other links do not have this symmetry.
 #'
 #' ## Estimation
 #' The log-likelihood is maximized by a trust-region Newton method with
@@ -460,22 +461,12 @@ qpdreg <- function(formula,
   solve_model(family, use_z)
   fit <- solved[[paste(family, use_z)]]
 
-  # P(y | p, s, r) = P(y | p, s + r, -r). The solution with r >= 0 is reported whenever the link of
-  # s can represent s + r for every observation.
-  is <- px + 1L
-  ir <- px + ps + 1L
-  if (family == "QPD2" && link.r == "identity" && fit$par[ir] < 0) {
-    par2 <- fit$par
-    par2[ir] <- -par2[ir]
-    s2 <- if (link.s == "log" && ps == 1L && all(Z_s == 1.0)) exp(fit$par[is]) + fit$par[ir] else -1.0
-    if (link.s == "identity" && !is.null(const_s)) {
-      par2[px + seq_len(ps)] <- par2[px + seq_len(ps)] + fit$par[ir] * const_s
-    } else {
-      par2[is] <- if (s2 > 0) log(s2) else NA_real_
-    }
-    if (!anyNA(par2)) {
-      mirror <- engine(family, use_z)(par2)
-      if (isTRUE(mirror$valid) && mirror$par[ir] >= 0 && mirror$ll >= fit$ll - 1e-9) fit <- mirror
+  if (family == "QPD2" && link.r == "identity") {
+    # Coefficients that shift s by a constant for every observation, where the link of s allows it
+    shift <- if (link.s == "identity") const_s else if (link.s == "log" && ps == 1L && all(Z_s == 1.0)) 1.0
+    if (!is.null(shift)) {
+      fit <- nonnegative_r(fit, engine(family, use_z), px + seq_len(ps), px + ps + 1L, shift, link.s == "log",
+                           size = apply(abs(Z_s), 2L, max))
     }
   }
 

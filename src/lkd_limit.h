@@ -112,6 +112,7 @@ public:
     S.id = id;
     S.g.set_size(id.size());
     S.c.set_size(id.size());
+    S.err.zeros(id.size());
     S.grad.set_size(p, id.size());
     for (std::size_t j = 0; j < id.size(); ++j) {
       const arma::uword i = first[id[j].first];
@@ -126,10 +127,10 @@ public:
     return S;
   }
 
-  Eval branch(const arma::vec& par, const std::vector<std::pair<int, int>>& id) const {
+  Eval branch(const arma::vec& par, const std::vector<std::pair<int, int>>& id, int order) const {
     std::vector<char> cut(first.size(), 0);
     for (const auto& k : id) cut[k.first] = 1;
-    return eval(par, 2, &cut);
+    return eval(par, order, &cut);
   }
 
 private:
@@ -148,7 +149,9 @@ inline Fit fit_limit(const arma::vec& start, const arma::ivec& y, const arma::ma
   const auto L = std::make_shared<LimitLaw>(y, X, Z, offset, opt.dec_tol);
   opt.kinks.near = [L](const arma::vec& q, const arma::mat* N, const arma::vec& d, double r) { return L->near(q, N, d, r); };
   opt.kinks.at = [L](const arma::vec& q, const std::vector<std::pair<int, int>>& id) { return L->at(q, id); };
-  opt.kinks.branch = [L](const arma::vec& q, const std::vector<std::pair<int, int>>& id) { return L->branch(q, id); };
+  opt.kinks.branch = [L](const arma::vec& q, const std::vector<std::pair<int, int>>& id, int o) {
+    return L->branch(q, id, o);
+  };
   // The limit holds for k e small: |k| <= 1e4 keeps 2 k e below 0.01 at eta.beta = 30
   const arma::uword n = y.n_elem;
   Bounds B;

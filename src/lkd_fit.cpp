@@ -22,6 +22,16 @@ const double kFarEta = 300.0;
 const double kFarPi = 1e5;  // steep inflation predictors occur when the zeros are separated
 const double kBoundTol = 1e-9;  // rounding allowance of a predictor on its bound
 
+// Mean submodel in centered covariates. With m the centers and c the coefficients of the constant,
+// X c = 1 and m'c = 0, the design Xc = X - 1 m' has X g = Xc b for b = (I + c m') g, g = (I - c m') b.
+// Both designs are scaled, and `back` maps the scaled b to the scaled g.
+struct Centering {
+  arma::mat X;        // design of the reported coefficients g
+  arma::mat back;     // g = back b
+  arma::uvec unit;    // columns that hold the constant
+  arma::uvec moved;   // columns with a center other than zero
+};
+
 // model: 0 = Poisson, 1 = GPD (beta = 0), 2 = NB1 (b = 0), 3 = LKD (mu, phi, beta)
 // regime: 0 = auto, 1 = full (non-truncated), 2 = truncated
 struct LKDData {
@@ -34,6 +44,7 @@ struct LKDData {
   int model, regime, t_cap;
   // Last count of each observation in place of the end of its support, where positive
   const std::vector<int>* caps = nullptr;
+  const Centering* centering = nullptr;  // set when X is a centered design
 
   bool has_phi() const { return model >= 1; }
   bool has_beta() const { return model == 3; }
@@ -68,10 +79,14 @@ ltr::Eval eval_lkd(const arma::vec& par, const LKDData& D, int order, double mu_
   double beta = 0.0, db = 0.0, d2b = 0.0, softp = 0.0;
   // Predictors outside the representable range are inadmissible: the likelihood is always
   // evaluated at the parameters that are reported
-  auto inside = [](const arma::vec& eta, double lo, double hi) {
-    return eta.min() >= lo - kBoundTol && eta.max() <= hi + kBoundTol;
+  auto inside = [](const arma::vec& eta, double lo, double hi, double tol = kBoundTol) {
+    return eta.min() >= lo - tol && eta.max() <= hi + tol;
   };
-  E.range = !(inside(eta_mu, -kFarEta, kMaxEta) && inside(eta_phi, D.phi_low(), kMaxEta)) ||
+  // Covariates far from their origin give the predictor a larger rounding error
+  const bool mean_inside = inside(eta_mu, -kFarEta, kMaxEta) ||
+    inside(eta_mu, -kFarEta, kMaxEta, std::max(kBoundTol, 8.0 * arma::datum::eps *
+           arma::max(arma::abs(D.X) * arma::abs(par.head(px)) + arma::abs(D.offset))));
+  E.range = !(mean_inside && inside(eta_phi, D.phi_low(), kMaxEta)) ||
             (has_zi && !inside(eta_pi, -kFarPi, kFarPi));
   if (has_beta) {
     const double eb = par[px + pz];
@@ -88,7 +103,7 @@ ltr::Eval eval_lkd(const arma::vec& par, const LKDData& D, int order, double mu_
   if (order >= 1) G.zeros(n, 4);
   if (order >= 2) H.zeros(n, 10);
   double ll = 0.0, round2 = 0.0;
-  lkdlarge::MomentCache laws;
+  lkdlarge::MomentCache laws, values;
 
   for (arma::uword i = 0; i < n; ++i) {
     const double wi = D.weights[i];
@@ -120,7 +135,16 @@ ltr::Eval eval_lkd(const arma::vec& par, const LKDData& D, int order, double mu_
 
     double l, r[3], q[6];
     if (trunc) {
-      const TruncEval t = lkdlarge::eval_trunc(yi, laws.get(mui, phi, be, order, cap > 0 ? cap : D.t_cap));
+      const int last = cap > 0 ? cap : D.t_cap;
+      // A zero whose posterior weight in the count law underflows (log-odds below -750) has zero count
+      // derivatives: the long sums of a law with a large mean are left out
+      bool skip = false;
+      if (order >= 1 && has_zi && yi == 0 && lkdlarge::is_large(mui, phi, be)) {
+        const TruncEval v = lkdlarge::eval_trunc(0, values.get(mui, phi, be, 0, last));
+        skip = v.valid && v.ll_trunc - eta_pi[i] < -750.0;
+      }
+      const TruncEval t = lkdlarge::eval_trunc(yi, skip ? values.get(mui, phi, be, 0, last)
+                                                        : laws.get(mui, phi, be, order, last));
       if (!t.valid) return E;
       l = t.ll_trunc;
       r[0] = t.g_mu; r[1] = t.g_phi; r[2] = t.g_beta;
@@ -279,8 +303,10 @@ ltr::Options lkd_options(const LKDData& D, int maxit, double reltol, double grad
 
 // Surfaces where a count m enters the support of an observation: g = A(m) + beta = w (mu - m) +
 // (1 - beta) m + beta = 0, w = sqrt((1 - beta) / phi). For g -> 0+ the entering probability is
-// P(m) = K_m g + O(g^2), K_m = a beta^(m - 2) / {m (m - 1) (1 - beta)}, and the log-likelihood loses
-// K_m g / Z, Z the normalizer without m. At beta = 0 this holds for m = 2; for m > 2 there is no kink.
+// P(m) = a g (g + beta) ... (g + (m - 2) beta) / {m! (1 - beta)} = K_m g + O(g^2),
+// K_m = a beta^(m - 2) / {m (m - 1) (1 - beta)}, and the log-likelihood loses K_m g / Z, Z the normalizer
+// without m. For m > 2 the slope K_m vanishes with beta, while P(m) still jumps when 1 / Z is huge: near
+// beta = 0 the slope is taken at g = kKinkGap m, the closest to the surface that a solution can have.
 class SupportKinks {
 public:
   SupportKinks(const LKDData& data, double tol) : D(data), dec_tol(tol) {
@@ -317,7 +343,6 @@ public:
       // log-likelihood at its own surface, and a count up to max(mu, 1) is always in the support.
       for (int m : {last + 1, last}) {
         if (m < 2 || m <= mu || m <= largest[s] || (D.t_cap > 0 && m > D.t_cap)) continue;
-        if (q.beta == 0.0 && m > 2) continue;
         One o = one(q, static_cast<int>(s), m, N);
         const double len = arma::norm(o.grad / scale);
         o.dist = std::abs(o.g) / len;
@@ -353,7 +378,7 @@ public:
     return collect(use, arma::datum::inf);
   }
 
-  ltr::Eval branch(const arma::vec& par, const std::vector<std::pair<int, int>>& id) const {
+  ltr::Eval branch(const arma::vec& par, const std::vector<std::pair<int, int>>& id, int order) const {
     std::vector<int> caps(D.y.n_elem, 0);
     // The smaller count when two of the same observations are removed
     for (const auto& k : id) {
@@ -361,16 +386,19 @@ public:
     }
     LKDData B = D;
     B.caps = &caps;
-    return eval_lkd(par, B, 2, 0.0);
+    return eval_lkd(par, B, order, 0.0);
   }
 
 private:
   struct Predictors {
     arma::vec mu, phi, pi;
+    const arma::vec par;
+    arma::vec reported;  // absolute mean coefficients of the design that is reported
     double beta = 0.0;
-    Predictors(const LKDData& D, const arma::vec& par) {
+    Predictors(const LKDData& D, const arma::vec& p) : par(p) {
       const arma::uword px = D.X.n_cols, pz = D.pz();
       mu = D.X * par.head(px) + D.offset;
+      if (D.centering != nullptr) reported = arma::abs(D.centering->back * par.head(px));
       phi = D.Z * par.subvec(px, px + pz - 1);
       if (D.has_beta()) beta = 1.0 / (1.0 + std::exp(-par[px + pz]));
       if (D.V != nullptr) pi = (*D.V) * par.tail(D.V->n_cols);
@@ -378,7 +406,7 @@ private:
   };
   struct One {
     std::pair<int, int> id;
-    double g, c, dist;
+    double g, c, dist, err;
     arma::vec grad;
     arma::mat hess;
   };
@@ -403,6 +431,14 @@ private:
     if (D.has_beta()) M(p, 2) = 1.0;
     const double wm = w * k.mu;
     const arma::vec d1 = {wm, -0.5 * r, -0.5 * b * r - (dm - 1.0) * v};
+    // Rounding of the predictors, carried to g
+    const arma::vec size = arma::abs(q.par);
+    double emu = std::abs(D.offset[i]) + arma::dot(arma::abs(D.X.row(i)), size.head(px));
+    // The solution stays on its side of the surface at the rounded predictors of the reported design
+    if (D.centering != nullptr) emu += arma::dot(arma::abs(D.centering->X.row(i)), q.reported);
+    const double ephi = arma::dot(arma::abs(D.Z.row(i)), size.subvec(px, p - 1));
+    const double ebeta = D.has_beta() ? size[p] : 0.0;
+    o.err = arma::datum::eps * (std::abs(d1[0]) * emu + std::abs(d1[1]) * ephi + std::abs(d1[2]) * ebeta);
     const double h02 = -0.5 * b * wm, h12 = 0.25 * b * r;
     const double h22 = (0.25 * b * b - 0.5 * v) * r - (dm - 1.0) * v * (1.0 - 2.0 * b);
     const arma::mat d2 = {{wm, -0.5 * wm, h02}, {-0.5 * wm, 0.25 * r, h12}, {h02, h12, h22}};
@@ -412,13 +448,25 @@ private:
     return o;
   }
 
+  // log of d/dg {g (g + beta) ... (g + (m - 2) beta)} at g = kKinkGap m, for m > 2 and beta near 0
+  static double log_rise(double m, double beta) {
+    const double g = ltr::kKinkGap * m, u = g / beta;
+    // The limit beta = 0, within m^2 / (2 u)
+    if (!(u < 1e6 * m * m)) return std::log(m - 1.0) + (m - 2.0) * std::log(g);
+    // The beta function keeps the accuracy of the ratio of gamma functions at large u
+    return (m - 2.0) * std::log(beta) + std::lgamma(m - 2.0) - R::lbeta(u + 1.0, m - 2.0) +
+      std::log1p(u * (R::digamma(u + m - 1.0) - R::digamma(u + 1.0)));
+  }
+
   // sum_i weight_i K_m / Z_i; with zero inflation a zero count has the posterior weight of the count law
   double slope(const Predictors& q, const std::pair<int, int>& id) const {
     const arma::uword first = rows[id.first][0];
     const double b = q.beta, dm = id.second;
     const Law law(std::exp(q.mu[first]), std::exp(q.phi[first]), b, true, id.second - 1);
-    const double lk = law.k.la + (id.second > 2 ? (dm - 2.0) * std::log(b) : 0.0) - std::log(dm * (dm - 1.0)) -
-      std::log1p(-b) - law.log_z;
+    // log{K_m m (m - 1) (1 - beta) / a}
+    double rise = 0.0;
+    if (id.second > 2) rise = (b > 1e-6) ? (dm - 2.0) * std::log(b) : log_rise(dm, b) - std::lgamma(dm - 1.0);
+    const double lk = law.k.la + rise - std::log(dm * (dm - 1.0)) - std::log1p(-b) - law.log_z;
     double total = 0.0;
     for (arma::uword i : rows[id.first]) {
       double weight = D.weights[i];
@@ -438,10 +486,12 @@ private:
     S.reach = reach;
     S.g.set_size(k);
     S.c.set_size(k);
+    S.err.set_size(k);
     if (k > 0) S.grad.set_size(use[0].grad.n_elem, k);
     for (arma::uword j = 0; j < k; ++j) {
       S.g[j] = use[j].g;
       S.c[j] = use[j].c;
+      S.err[j] = use[j].err;
       S.grad.col(j) = use[j].grad;
       S.hess.push_back(use[j].hess);
       S.id.push_back(use[j].id);
@@ -614,9 +664,23 @@ void label_bounds(ltr::Fit& f, const ltr::Bounds& B) {
   } else {
     const arma::mat U = B.C.rows(on).t();
     f.dir = (f.dir.n_cols > 0) ? arma::mat(arma::join_rows(U, f.dir)) : U;
+    f.normals = U.n_cols;
   }
   f.code = ltr::LIMIT;
   f.held = true;
+}
+
+// Designs of the centered mean submodel; m has zeros for the columns that are not centered
+Centering make_centering(const arma::mat& X, const arma::vec& m, const arma::vec& c, arma::mat& Xc) {
+  const arma::uword p = X.n_cols;
+  Xc = X.each_row() - m.t();
+  const arma::vec sx = ltr::column_scale(X), sc = ltr::column_scale(Xc);
+  Centering C;
+  C.X = X.each_row() / sx.t();
+  C.back = (arma::eye(p, p) - c * m.t()) % (sx * (1.0 / sc).t());
+  C.unit = arma::find(c != 0.0);
+  C.moved = arma::find(m != 0.0);
+  return C;
 }
 
 // Maximization in the scaled coordinates par * scale; D holds the scaled designs. With the maximum
@@ -629,7 +693,9 @@ ltr::Fit fit_lkd(const arma::vec& par, const LKDData& D, ltr::Options opt, doubl
     const auto K = std::make_shared<SupportKinks>(D, opt.dec_tol);
     opt.kinks.near = [K](const arma::vec& q, const arma::mat* N, const arma::vec& d, double r) { return K->near(q, N, d, r); };
     opt.kinks.at = [K](const arma::vec& q, const std::vector<std::pair<int, int>>& id) { return K->at(q, id); };
-    opt.kinks.branch = [K](const arma::vec& q, const std::vector<std::pair<int, int>>& id) { return K->branch(q, id); };
+    opt.kinks.branch = [K](const arma::vec& q, const std::vector<std::pair<int, int>>& id, int o) {
+      return K->branch(q, id, o);
+    };
   }
   if (D.has_walls() && opt.maxit > 0) {
     // A start on the wall is moved inside through the dispersion predictor
@@ -667,14 +733,26 @@ ltr::Fit fit_lkd(const arma::vec& par, const LKDData& D, ltr::Options opt, doubl
   return f;
 }
 
-// Return to the original coordinates and evaluate there with the original designs D
-List lkd_result(ltr::Fit& f, const arma::vec& scale, const LKDData& D) {
+// Return to the original coordinates and evaluate there with the original designs D. With C, f is in
+// centered coordinates, where the flags and the free directions do not depend on the origins.
+List lkd_result(ltr::Fit& f, const arma::vec& scale, const LKDData& D, const Centering* C = nullptr) {
   arma::uvec affected, dropped;
   ltr::split_affected(f, affected, dropped);
   if (f.code == ltr::FLAT && f.dir.n_cols > 0) affected = arma::max(dropped, ltr::unidentified(f));
   if (f.code == ltr::WALL) {
     // The wall phi (1 - beta) = 1 restricts the dispersion and shape parameters
     affected.subvec(D.X.n_cols, D.count_par() - 1).ones();
+  }
+  arma::mat free;
+  if (C != nullptr) {
+    free = ltr::free_directions(f);
+    if (free.n_cols > 0) {
+      free.head_rows(D.X.n_cols) = C->back * free.head_rows(D.X.n_cols);
+      free.each_col() /= scale;
+    }
+    // g = (I - c m') b: the coefficients of the constant take the undefined slopes with them
+    if (arma::any(affected.elem(C->moved))) affected.elem(C->unit).ones();
+    f.par.head(D.X.n_cols) = C->back * f.par.head(D.X.n_cols);
   }
   const arma::vec par = f.par / scale;
   const ltr::Eval e = eval_lkd(par, D, 2, 0.0);
@@ -685,7 +763,7 @@ List lkd_result(ltr::Fit& f, const arma::vec& scale, const LKDData& D) {
     _["valid"] = ok, _["par"] = par, _["ll"] = e.ll, _["grad"] = e.grad, _["hess"] = e.hess,
     _["cond.hess"] = ok ? arma::cond(-e.hess) : NA_REAL,
     _["iterations"] = f.iter, _["convergence"] = f.code, _["decrement"] = f.decrement,
-    _["wall.multiplier"] = f.wall_mult, _["hess.wall"] = hw, _["at.bound"] = f.held,
+    _["wall.multiplier"] = f.wall_mult, _["hess.wall"] = hw, _["at.bound"] = f.held, _["free"] = free,
     _["affected"] = arma::conv_to<std::vector<int>>::from(affected),
     _["dropped"] = arma::conv_to<std::vector<int>>::from(dropped));
 }
@@ -801,7 +879,10 @@ List lkd_limit_cpp(const arma::vec& par, const arma::ivec& y, const arma::mat& X
                       _["grad"] = e.grad, _["hess"] = e.hess, _["convergence"] = f.code, _["iterations"] = f.iter);
 }
 
-// Fit of the zero-inflated models: EM iterations, then Newton on the observed-data likelihood
+// Fit of the zero-inflated models: EM iterations, then Newton on the observed-data likelihood.
+// With `center` the search uses the covariates X - 1 center'; `unit` are the coefficients of the constant,
+// X unit = 1, zero where `center` is not. The parameters enter in the centered design; the solution is
+// returned in the design X, and as `searched` in the centered one, where a new search can start from it.
 // [[Rcpp::export]]
 List zilkd_fit_cpp(const arma::vec& count_par_init,
                    const arma::vec& alpha_init,
@@ -817,17 +898,28 @@ List zilkd_fit_cpp(const arma::vec& count_par_init,
                    double reltol,
                    double gradtol,
                    int em_iter,
-                   bool trace) {
+                   bool trace,
+                   Rcpp::Nullable<Rcpp::NumericVector> center = R_NilValue,
+                   Rcpp::Nullable<Rcpp::NumericVector> unit = R_NilValue) {
   const lagrangedist::detail::InterruptScope scope;
   const arma::uword nc = count_par_init.n_elem, pv = V_zi.n_cols;
   const arma::vec w(y.n_elem, arma::fill::ones);
   const LKDData D{y, X, Z_phi, &V_zi, offset, w, model_code, regime_code, t_cap};
   const arma::vec scale = par_scale(D);
-  const arma::mat Xs = X.each_row() / ltr::column_scale(X).t();
+  arma::mat Xs = X.each_row() / ltr::column_scale(X).t();
   const arma::mat Zs = Z_phi.each_row() / ltr::column_scale(Z_phi).t();
   const arma::mat Vs = V_zi.each_row() / ltr::column_scale(V_zi).t();
-  const LKDData S{y, Xs, Zs, &Vs, offset, w, model_code, regime_code, t_cap};
   arma::vec par = arma::join_cols(count_par_init, alpha_init) % scale;
+  Centering centering;
+  const Centering* centered = nullptr;
+  if (center.isNotNull() && unit.isNotNull()) {
+    arma::mat Xc;
+    centering = make_centering(X, as<arma::vec>(center.get()), as<arma::vec>(unit.get()), Xc);
+    centered = &centering;
+    Xs = Xc.each_row() / ltr::column_scale(Xc).t();
+    par.head(X.n_cols) = count_par_init.head(X.n_cols) % ltr::column_scale(Xc);
+  }
+  const LKDData S{y, Xs, Zs, &Vs, offset, w, model_code, regime_code, t_cap, nullptr, centered};
 
   arma::mat obs;
   ltr::Eval cur = eval_lkd(par, S, 1, 0.0, &obs);
@@ -839,7 +931,7 @@ List zilkd_fit_cpp(const arma::vec& count_par_init,
     z.elem(arma::find(y > 0)).zeros();
     // M-step: weighted count model and logistic regression
     const arma::vec wc = arma::clamp(1.0 - z, 0.0, 1.0);
-    const LKDData C{y, Xs, Zs, nullptr, offset, wc, model_code, regime_code, t_cap};
+    const LKDData C{y, Xs, Zs, nullptr, offset, wc, model_code, regime_code, t_cap, nullptr, centered};
     const ltr::Fit m = fit_lkd(par.head(nc), C, lkd_options(C, 25, 1e-8, 1e-6, false));
     if (m.code == ltr::BADSTART) break;
     const arma::vec cand = arma::join_cols(m.par, fit_weighted_logit_cpp(z, Vs, alpha, 25));
@@ -854,7 +946,14 @@ List zilkd_fit_cpp(const arma::vec& count_par_init,
 
   ltr::Fit f = fit_lkd(par, S, lkd_options(S, maxit, reltol, gradtol, trace));
   f.iter += em;
-  List out = lkd_result(f, scale, D);
+  arma::vec searched;
+  if (centered != nullptr) {
+    searched = f.par;
+    searched.head(X.n_cols) /= ltr::column_scale(X.each_row() - as<arma::rowvec>(center.get()));
+    searched.tail(par.n_elem - X.n_cols) /= scale.tail(par.n_elem - X.n_cols);
+  }
+  List out = lkd_result(f, scale, D, centered);
+  if (centered != nullptr) out["searched"] = searched;
   const arma::vec full = as<arma::vec>(out["par"]);
   out["count.par"] = arma::vec(full.head(nc));
   out["alpha"] = arma::vec(full.tail(pv));

@@ -177,6 +177,21 @@ inline bool is_large(double mu, double phi, double beta) {
   return mu + 10.0 * std::sqrt(phi * mu) + 10.0 * phi > kSwitch || (1.0 - beta) * kSwitch < 10.0;
 }
 
+// First count of the sums of an underdispersed law whose mean and last count `end` exceed the int range of
+// first_count(). The PMF is log-concave up to m = min(mu, end), so it increases before m, and the counts below s
+// have probability at most s P(s). They are left out where this is negligible against P(m), with a factor m^4
+// for the powers of the counts in the score.
+inline double first_far(const Law& law, double end) {
+  using namespace lagrangedist::lkd;
+  const double mu = law.k.mu, m = std::floor(std::min(mu, end));
+  if (!(law.k.b < 0.0) || !(m >= static_cast<double>(kMaxCount)) || !(law.k.a + law.k.b * m >= law.k.bi)) return 0.0;
+  const double cut = law.logpmf(m) - 39.0 - 4.0 * std::log1p(m);
+  for (double d = std::ceil(8.0 * std::sqrt(law.k.phi * mu)) + 1.0; d < m; d *= 2.0) {
+    if (law.logpmf(m - d) + std::log1p(m - d) < cut) return m - d;
+  }
+  return 0.0;
+}
+
 // Normalizer of a truncated law and moments of its score: log Z, E[U] and E[H] + Cov(U), U and H the
 // score and the Hessian of log P in (mu, phi, beta)
 struct TruncMoments {
@@ -202,7 +217,7 @@ struct TruncMoments {
     const double end = std::min(law.xm, 0x1p53);
     // The last count is added apart: its score is unbounded as its factor vanishes
     const double stop = (law.xm >= 2.0 && end == law.xm) ? end - 1.0 : end;
-    const double x0 = first_count(to_count(end), mu, law.k.b, beta);
+    const double x0 = std::max<double>(first_count(to_count(end), mu, law.k.b, beta), first_far(law, end));
     const double single = large ? std::min(stop, std::max(x0, 256.0) - 1.0) : stop;
     double ref = one_pass ? -kInf : law.log_z, rest = 0.0, top = -1.0;
     double lp_prev = -kInf, lo = x0;

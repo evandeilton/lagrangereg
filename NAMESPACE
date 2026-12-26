@@ -59,6 +59,7 @@ importFrom(stats,
   runif,
   sd,
   terms,
+  uniroot,
   vcov
 )
 useDynLib(lagrangereg, .registration = TRUE)

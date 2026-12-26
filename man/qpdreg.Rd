@@ -183,7 +183,8 @@ the same distribution. With \code{link.r = "identity"} the solution with
 \eqn{r \ge 0}{r >= 0} is reported when the link of \eqn{s}{s} can represent
 \eqn{s + r}{s + r}: \code{link.s = "identity"} with a constant in \code{formula.s},
 and \code{link.s = "log"} with constant \eqn{s}{s} and
-\eqn{s + r > 0}{s + r > 0}. The other links do not have this symmetry.
+\eqn{s + r > 0}{s + r > 0}. A maximum at the singular point of these links has
+\eqn{r = 0}{r = 0} exactly. The other links do not have this symmetry.
 }
 
 \subsection{Estimation}{

@@ -10,6 +10,12 @@
   approaches 0; they are computed by the closed forms of 'lagrangedist'.
 * `qpdreg()`: quasi-Polya type II, quasi-binomial type II, beta-binomial and
   binomial regression for bounded counts.
+* `qpdreg()` reports the QPD-II solution with `r >= 0` where the link of `s` can
+  represent it, and `r = 0` exactly when the maximum is at the singular point.
+* Zero-inflated truncated fits of `lkdreg()` are also started from laws that give
+  probability one to the zeros beyond the most extreme positive count. Their search
+  centers the columns of `formula`, each by its own mean; the coefficients are those
+  of the covariates as given.
 * `lagrangereg()`: common entry point for both, with `update()` support.
 * All submodels of a fit share one model frame: `subset` and `na.action`,
   including `na.exclude`, select the same rows for all of them.

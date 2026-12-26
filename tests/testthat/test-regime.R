@@ -23,12 +23,13 @@ test_that("the truncated regime holds for every phi below phi_min", {
 })
 
 test_that("the likelihood has the exact support end next to a support change", {
-  # phi within a few units in the last place of the value where the count m enters the support
+  # phi within a few units in the last place of the value where the count m enters the support. Hexadecimal
+  # constants are read exactly on every platform.
   P <- rbind(
-    c(7.9925859392164433, -21.390697686131023, -1.62992663600163223, 2958),
-    c(7.8613180685635147, -21.138937546140784, -1.75823146894593019, 2594),
-    c(7.9529416252649776, -21.146309328047721, -3.37033055293771655, 2843),
-    c(3.1745446530328150, -10.634008211426824, 0.14514089084097836, 23)
+    c(0x1.ff86872cd9dc4p+2, -0x1.56404c3788e3dp+4, -0x1.a142df3c819d5p+0, 2958),
+    c(0x1.f71fd5d1fbc9ap+2, -0x1.523916938dc75p+4, -0x1.c21b7521ebba3p+0, 2594),
+    c(0x1.fcfcfedee0a69p+2, -0x1.525748733109p+4, -0x1.af66fdd6c9de1p+1, 2843),
+    c(0x1.96577aac3bda9p+1, -0x1.5449cb96af284p+3, 0x1.293fa09bcb62p-3, 23)
   )
   for (i in seq_len(nrow(P))) {
     par <- P[i, 1:3]
@@ -37,7 +38,7 @@ test_that("the likelihood has the exact support end next to a support change", {
     expect_equal(engine(par, as.integer(P[i, 4]))$ll, ref, tolerance = 1e-9)
   }
   # At mu = 1.936, phi = 0.001023424, beta = 0 the count 2 has just entered: log p(1) = -5.346
-  law <- lagrangereg:::lkd_law_cpp(1.9360180025329272, 0.001023424, 0, TRUE, -1L)
+  law <- lagrangereg:::lkd_law_cpp(0x1.ef9ee035589e7p+0, 0x1.0c48d27094817p-10, 0, TRUE, -1L)
   expect_equal(law$last, 2)
   expect_equal(law$mean, 2 - exp(-5.346131168784), tolerance = 1e-6)
 })
@@ -55,10 +56,10 @@ test_that("score and Hessian of the truncated model are exact next to a support 
   skip_if_not_installed("numDeriv")
   # The last factor of the largest count is 1e-16 to 1e-14 here; Hessians from 120-digit differences
   P <- rbind(
-    c(1.3115655948164386, -1.4581422243199633, 2.1972245773362196, 5),
-    c(1.61022560759016597, -0.36899367268838773, 2.19722457733621956, 7),
-    c(1.5502387171106922, -0.9836446110718321, 2.1972245773362196, 2),
-    c(-0.45499051348290148, -0.76318564429242741, -13.81550955796377345, 0)
+    c(0x1.4fc2c3484b9ecp+0, -0x1.7548cf0e5ef5dp+0, 0x1.193ea7aad030bp+1, 5),
+    c(0x1.9c37bed3c80fep+0, -0x1.79d97a32829d7p-2, 0x1.193ea7aad030bp+1, 7),
+    c(0x1.8cdc71cefbc15p+0, -0x1.f7a04436e15c7p-1, 0x1.193ea7aad030bp+1, 2),
+    c(-0x1.d1e9087d98e47p-2, -0x1.86c044ce067cp-1, -0x1.ba18a78020f45p+3, 0)
   )
   H <- rbind(
     c(-18.3140207513, -2.84394469492, -2.78101723574, 5.39901834218e-05, -0.393648555937, -0.324384999573),
@@ -258,10 +259,19 @@ test_that("a fit on the way to beta = 1 has code 7 and the value of the limit la
   expect_true(f$at.bound)
   se <- sqrt(diag(f$vcov))
   expect_true(all(is.na(se[c(1, 3, 4, 5)])))
-  # The slope of the mean has the standard error of the limit law
-  # Steps short of the kinks of the limit law, the nearest at 3e-4
-  H <- numDeriv::hessian(function(p) limit_ll(p, d), q, method.args = list(d = 5e-5, eps = 5e-5))
-  expect_equal(unname(se[2]), sqrt(solve(-H)[2, 2]), tolerance = 1e-3)
+  # The slope of the mean has the standard error of the limit law. One numerical derivative of the exact
+  # score, with steps short of the kinks of the limit law, the nearest at u + k = 1.6e-4.
+  score <- function(q) {
+    u <- exp(q[1] + q[2] * d$x)
+    s <- pmax(u + q[3] + q[4] * d$x, 0) / 2
+    in2 <- s > 0
+    D <- 1 + u + u * s
+    dt <- (d$y > 0) + ifelse(d$y == 2, u / (2 * s), 0) - (u + u * s + in2 * u^2 / 2) / D
+    dk <- ifelse(d$y == 2, 1 / (2 * s), 0) - in2 * u / (2 * D)
+    c(sum(dt), sum(dt * d$x), sum(dk), sum(dk * d$x))
+  }
+  H <- numDeriv::jacobian(score, q, method.args = list(d = 1e-5, eps = 1e-5))
+  expect_equal(unname(se[2]), sqrt(solve(-(H + t(H)) / 2)[2, 2]), tolerance = 1e-4)
 })
 
 test_that("a kink at the bound of the shape predictor is a limit, not a maximum", {
@@ -310,15 +320,196 @@ test_that("the search continues from a kink for large totals", {
   expect_identical(as.integer(f$convergence), 5L)
 })
 
-test_that("a search that meets predictors above the range of exp() ends at a verified point", {
+# Zeros beyond the smallest covariate value with a positive count
+separated_data <- function() {
   set.seed(10)
   x <- rnorm(30)
   z <- rnorm(30)
-  y <- rpois(30, exp(-1 + 0.4 * x))
-  f <- lkdreg(y ~ x, formula.zi = ~1, family = "LKD")
+  data.frame(x, y = rpois(30, exp(-1 + 0.4 * x)))
+}
+
+test_that("a zero-inflated fit whose laws degenerate ends at the maximum within the predictor bounds", {
+  d <- separated_data()
+  # Without bounds the supremum has 21 zeros in 29 observations, the zero at the smallest x being certain
+  sup <- 8 * log(8 / 29) + 21 * log(21 / 29)
+  # Largest value with log(mu) >= -300 for beta = 0 (40 digits)
+  g <- lkdreg(y ~ x, formula.zi = ~1, data = d, family = "GPD")
+  expect_equal(g$logLik, -17.12937182243684, tolerance = 1e-10)
+  expect_equal(g$convergence, 7L)
+  # The largest value over beta is -17.1293716876, from a global search
+  f <- lkdreg(y ~ x, formula.zi = ~1, data = d, family = "LKD")
   expect_equal(f$convergence, 7L)
-  expect_gte(f$logLik, -17.3974551425 - 1e-6)
+  expect_gte(f$logLik, g$logLik - 1e-9)
+  expect_lt(f$logLik, sup)
+  expect_equal(min(f$linear.predictors), -300)
   expect_true(all(abs(coef(f)) <= 300))
+})
+
+test_that("a fit does not depend on the last bits of a covariate", {
+  d <- separated_data()
+  set.seed(99)
+  for (k in 1:4) {
+    e <- transform(d, x = x * (1 + (runif(30) - 0.5) * 4e-16))
+    f <- lkdreg(y ~ x, formula.zi = ~1, data = e, family = "LKD")
+    expect_equal(f$convergence, 7L)
+    expect_equal(f$logLik, -17.1293717, tolerance = 1e-7)
+  }
+})
+
+test_that("a separated fit does not depend on the origin and unit of the covariate", {
+  d <- separated_data()
+  for (fam in c("GPD", "LKD")) {
+    f <- lkdreg(y ~ x, formula.zi = ~1, data = d, family = fam)
+    # x = (u - shift) / unit; powers of two and their sums are exact in every reading of the literals
+    for (map in list(c(10, 1), c(2000, 1), c(0, 0x1p-20), c(0, 0x1p13), c(-0x1.8p9, -0x1.4p5))) {
+      e <- transform(d, x = map[1] + map[2] * x)
+      expect_no_warning(g <- lkdreg(y ~ x, formula.zi = ~1, data = e, family = fam))
+      expect_equal(g$convergence, 7L)
+      expect_true(g$at.bound)
+      expect_lt(abs(g$logLik - f$logLik), 1e-8)
+      # The slope and the intercept of the same predictor
+      slope <- unname(coef(g)[2]) * map[2]
+      expect_equal(slope, unname(coef(f)[2]), tolerance = 1e-5)
+      expect_equal(unname(coef(g)[1] + coef(g)[2] * map[1]), unname(coef(f)[1]), tolerance = 1e-5)
+      expect_true(all(is.na(diag(vcov(g)))))
+    }
+  }
+})
+
+test_that("a zero-inflated fit with four mean columns does not depend on the origin and unit of a covariate", {
+  set.seed(62)
+  d <- data.frame(x = rnorm(30), g = factor(rep_len(c("a", "b", "c", "d"), 30)))
+  d$y <- rpois(30, exp(-1 + 0.4 * d$x))
+  for (fam in c("GPD", "LKD")) {
+    f <- lkdreg(y ~ x + g, formula.zi = ~1, data = d, family = fam)
+    for (map in list(c(10, 1), c(500, 1), c(2000, 1), c(0, 0x1p13), c(-0x1.8p9, -0x1.4p5))) {
+      e <- transform(d, x = map[1] + map[2] * x)
+      expect_no_warning(m <- lkdreg(y ~ x + g, formula.zi = ~1, data = e, family = fam))
+      expect_identical(m$convergence, f$convergence)
+      expect_lt(abs(m$logLik - f$logLik), 1e-8)
+      expect_equal(unname(coef(m)["x"]) * map[2], unname(coef(f)["x"]), tolerance = 1e-5)
+    }
+  }
+})
+
+test_that("a separation by a combination of covariates does not depend on their origins", {
+  # No covariate alone has zeros beyond all positive counts
+  for (seed in c(4553, 7397)) {
+    set.seed(seed)
+    n <- sample(c(30, 50), 1)
+    W <- matrix(rnorm(4 * n), n)
+    y <- rpois(n, exp(-0.8 + 0.4 * W[, 1])) * rbinom(n, 1, 0.85)
+    d <- data.frame(y, u = W[, 1], v = W[, 2])
+    for (k in c("u", "v")) expect_identical(range(d[[k]]), range(d[[k]][y > 0]))
+    f <- lkdreg(y ~ u + v, formula.zi = ~1, data = d, family = "GPD")
+    for (k in c(10, 100, 500, 2000, 5000)) {
+      m <- lkdreg(y ~ u + v, formula.zi = ~1, data = transform(d, u = u + k), family = "GPD")
+      expect_identical(m$convergence, f$convergence)
+      expect_lt(abs(m$logLik - f$logLik), 1e-8)
+      expect_equal(unname(coef(m)[2:3]), unname(coef(f)[2:3]), tolerance = 1e-6)
+    }
+  }
+})
+
+test_that("standard errors at the bound of the mean predictor are those of its tangent space", {
+  set.seed(5088)
+  n <- sample(c(20, 30, 50), 1)
+  x <- rnorm(n)
+  z <- rnorm(n)
+  y <- rpois(n, exp(runif(1, -1.5, 0) + 0.4 * x)) * rbinom(n, 1, runif(1, 0.7, 1))
+  ref <- NULL
+  for (map in list(c(0, 1), c(500, 1), c(0, 1024))) {
+    f <- lkdreg(y ~ u, formula.zi = ~1, data = data.frame(y, u = map[1] + map[2] * x), family = "GPD")
+    expect_equal(f$convergence, 7L)
+    expect_equal(min(f$linear.predictors), -300)
+    se <- unname(sqrt(diag(vcov(f))))
+    expect_identical(is.na(se), c(TRUE, TRUE, FALSE, FALSE))
+    if (is.null(ref)) ref <- se
+    expect_equal(se, ref, tolerance = 1e-5)
+    # The free directions leave the predictor on its bound
+    at <- f$X[which.min(f$linear.predictors), ]
+    expect_lte(max(abs(at %*% f$wald$free[1:2, ])), 1e-10 * max(abs(at) * abs(f$wald$free[1:2, ])))
+  }
+})
+
+test_that("a search in centered covariates returns the solution in the reported design", {
+  set.seed(3)
+  n <- 80L
+  X <- cbind(1, rnorm(n) + 5, rnorm(n) - 2)
+  one <- matrix(1, n, 1)
+  y <- rpois(n, exp(X %*% c(0.5, 0.2, 0.3)))
+  center <- lagrangereg:::centering(X, c(1, -0x1p-52, 0))
+  expect_equal(center$center, c(0, colMeans(X)[-1]))
+  expect_identical(center$unit, c(1, 0, 0))
+  # Two dummy variables hold the constant, and only the third column is centered
+  D <- cbind(rep(0:1, n / 2), rep(1:0, n / 2), X[, 2])
+  expect_equal(lagrangereg:::centering(D, lagrangereg:::constant_coef(D))$center, c(0, 0, mean(X[, 2])))
+  expect_null(lagrangereg:::centering(D[, 1:2], c(1, 1)))
+  # A covariate with mean zero is already centered
+  expect_identical(lagrangereg:::centering(cbind(1, -2:2), c(1, 0)), list(center = c(0, 0), unit = c(1, 0)))
+  expect_null(lagrangereg:::centering(X[, 2:3], NULL))
+  g <- c(0.5, 0.2, 0.3)
+  fit <- function(maxit, ...) {
+    # The centered search starts from the same predictor
+    g1 <- if (...length()) g + ..2 * sum(..1 * g) else g
+    lagrangereg:::zilkd_fit_cpp(c(g1, -0.1), -3, y, X, one, one, rep(0, n), 1L, 0L, -1L, maxit, 1e-10, 1e-8,
+                                0L, FALSE, ...)
+  }
+  a <- fit(0L)
+  b <- fit(0L, center$center, center$unit)
+  for (part in c("par", "ll", "grad", "hess")) expect_equal(b[[part]], a[[part]], tolerance = 1e-10)
+  a <- fit(500L)
+  b <- fit(500L, center$center, center$unit)
+  expect_equal(b$ll, a$ll, tolerance = 1e-10)
+  expect_equal(b$par, a$par, tolerance = 1e-6)
+  expect_identical(b[c("convergence", "affected", "dropped")], a[c("convergence", "affected", "dropped")])
+})
+
+test_that("the count 3 is a support change of the truncated GPD when its probability jumps", {
+  # At w = phi^(-1/2) = 290 the count 3 enters with probability K g^2 and K above 1e100
+  d <- separated_data()
+  one <- matrix(1, 30, 1)
+  X <- cbind(1, d$x)
+  # Even odds of 0 and 1 between the two smallest x, the largest mean between 2 and 3
+  start <- function(low) {
+    b <- (log(2.5) - low) / diff(range(d$x))
+    a <- low - b * min(d$x)
+    even <- a + b * mean(sort(d$x)[1:2])
+    w <- uniroot(function(w) log(w) + w - 1 + even, c(1, 400), tol = 1e-10)$root
+    c(a, b, -2 * log(w))
+  }
+  for (low in c(-297, -180, -90)) {
+    f <- lagrangereg:::zilkd_fit_cpp(start(low), 1, d$y, X, one, one, rep(0, 30), 1L, 0L, -1L, 500L, 1e-10, 1e-8, 0L, FALSE)
+    expect_equal(f$ll, -17.12937182243684, tolerance = 1e-10)
+    expect_equal(f$convergence, 7L)
+  }
+})
+
+test_that("a zero that the inflation part explains has zero count derivatives at any mean", {
+  # Truncated GPD at mu = (1e13, 1): the first observation has P(0) = 0 to any precision, so that its
+  # likelihood is pi
+  X <- cbind(1, 0:1)
+  run <- function(i) lagrangereg:::zilkd_fit_cpp(c(log(1e13), -log(1e13), log(1.4e-5)), 0.8, c(0L, 1L)[i],
+    X[i, , drop = FALSE], matrix(1, length(i), 1), matrix(1, length(i), 1), rep(0, length(i)), 1L, 0L, -1L, 0L, 1e-10,
+    1e-8, 0L, FALSE)
+  both <- run(1:2)
+  second <- run(2L)
+  expect_true(both$valid)
+  expect_equal(both$ll - second$ll, plogis(0.8, log.p = TRUE), tolerance = 1e-12)
+  expect_equal(as.vector(both$grad - second$grad), c(0, 0, 0, plogis(-0.8)), tolerance = 1e-12)
+})
+
+test_that("a narrow law with its mean beyond the int range has a value and derivatives", {
+  # sqrt(phi mu) = 679 at mu = 4.9e10: the counts far below the mean are left out of the sums
+  p <- log(c(49464259440.9, 9.32e-6))
+  f <- engine(p, 1L, 1L)
+  expect_true(f$valid)
+  h <- 1e-4
+  num <- vapply(1:2, function(j) {
+    e <- replace(c(0, 0), j, h)
+    (engine(p + e, 1L, 1L)$ll - engine(p - e, 1L, 1L)$ll) / (2 * h)
+  }, 0)
+  expect_equal(as.vector(f$grad), num, tolerance = 1e-6)
 })
 
 test_that("a truncation point at the end of the int range does not change a fit", {

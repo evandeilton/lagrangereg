@@ -94,8 +94,9 @@ bound (code 7): the fit is that of the limiting law, such as the GPD when
 \code{eta.beta} is at its lower bound.}
 \item{wald}{list used for the covariance matrix: \code{code}, logical vectors
 \code{affected} (parameters with undefined standard error) and \code{dropped}
-(parameters held fixed in the inversion), and \code{wall.curvature} (matrix, or
-\code{NULL}).}
+(parameters held fixed in the inversion), \code{wall.curvature} (matrix, or
+\code{NULL}) and \code{free} (basis of the directions tangent to the active predictor
+bounds, for the zero-inflated truncated fits in centered covariates, or \code{NULL}).}
 \item{y, X, Z.phi, V.zi, offset}{response, design matrices and offset.}
 \item{terms, formula, formula.phi, formula.zi, model}{terms of the mean
 submodel, formulas, and model frame with the variables of all submodels.}
@@ -250,6 +251,26 @@ estimate and no standard error. The probabilities and fitted means are those of
 the limit law. \code{logLik} is the log-likelihood at \code{eta.beta = 30}, slightly
 below the supremum, and the coefficients reproduce it only at full precision:
 rounded values of coefficients at a bound do not define the same law.
+
+In a zero-inflated truncated fit a covariate can separate zeros from the positive
+counts: all observations beyond the most extreme positive count are zeros. The
+log-likelihood can then increase as the slope of this covariate diverges, and its
+supremum is not attained. A fit that reaches this limit is reported at the lower bound
+\eqn{\log \mu = -300}{log mu = -300} of the mean predictor, and some fits also reach
+the upper bound 30. The convergence code is usually 7; an unfinished search has code
+1 or 3, with a warning. Its \code{logLik} depends on that bound and is not above the
+supremum; \code{at.bound} is \code{TRUE} where it still rises across the bound. The count
+distribution puts nearly all its probability on a single count at most observations,
+and the coefficients and \code{mu} have no interpretation as in a regular fit. The mean
+coefficients have no Wald standard error; at a support change no parameter has one.
+
+A zero-inflated GPD or LKD fit with \code{regime = "auto"} or \code{"truncated"}, without
+\code{t.cap} and with the constant in the mean submodel, is searched with the columns of
+the design of \code{formula} centered, each by its own mean, and the coefficients are
+returned for the covariates as given. An interaction or a power is a column of its
+own, and the covariates of \code{formula.phi} and \code{formula.zi} are not centered. The
+solution found can therefore depend on the origin of a covariate that enters in one of
+these ways.
 
 The predictors are restricted to \eqn{[-300, 30]}{[-300, 30]} for
 \eqn{\log \mu}{log mu} and for the NB1 dispersion, \eqn{[-30, 30]}{[-30, 30]}
