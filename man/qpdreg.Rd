@@ -206,10 +206,10 @@ global maximum is found. With \code{link.s = "identity"} and a constant in
 region, where a sample without one of the counts 0 and \code{size} can have its
 maximum (code 4) far from the Quasi-Binomial II fit. For some samples the
 log-likelihood increases along a face without attaining a maximum; the fit
-then ends with a very large \eqn{r}{r} and code 6. These starts use the
-mean coefficients of the Quasi-Binomial II fit, and with covariates in
-\code{formula} a maximum on a face can still be missed. The other links of
-\eqn{s}{s} have no such starts, and a maximum of this kind, which they
+then ends with a very large \eqn{r}{r} and code 6. With terms in \code{formula}
+the model with a constant mean is solved first and its solution is one of the
+starts, so the fit is not below that of its constant-mean submodel. The other
+links of \eqn{s}{s} have no such starts, and a maximum of this kind, which they
 reach with a negative \eqn{r}{r}, can be missed.
 }
 

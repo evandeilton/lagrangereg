@@ -97,10 +97,10 @@
 #' region, where a sample without one of the counts 0 and `size` can have its
 #' maximum (code 4) far from the Quasi-Binomial II fit. For some samples the
 #' log-likelihood increases along a face without attaining a maximum; the fit
-#' then ends with a very large \eqn{r}{r} and code 6. These starts use the
-#' mean coefficients of the Quasi-Binomial II fit, and with covariates in
-#' `formula` a maximum on a face can still be missed. The other links of
-#' \eqn{s}{s} have no such starts, and a maximum of this kind, which they
+#' then ends with a very large \eqn{r}{r} and code 6. With terms in `formula`
+#' the model with a constant mean is solved first and its solution is one of the
+#' starts, so the fit is not below that of its constant-mean submodel. The other
+#' links of \eqn{s}{s} have no such starts, and a maximum of this kind, which they
 #' reach with a negative \eqn{r}{r}, can be missed.
 #'
 #' ## Data
@@ -323,203 +323,222 @@ qpdreg <- function(formula,
   link_s_code <- switch(link.s, softmin = 0L, poly = 1L, identity = 2L, log = 3L)
   link_r_code <- switch(link.r, identity = 0L, log = 1L)
 
-  # Stage 1 initialization: Binomial GLM + empirical extra-binomial ratio
-  bin_fit <- glm.fit(X, cbind(y, size - y), offset = off, family = binomial(link = link))
-  beta0 <- unname(coef(bin_fit))
-  beta0[is.na(beta0)] <- 0.0
-  p0 <- pmin(pmax(bin_fit$fitted.values, 1e-4), 1 - 1e-4)
-  phi_eb <- max(0.10, sum(((y - size * p0)^2 / (size * p0 * (1 - p0)))[has_trials]) /
-                  max(1, sum(has_trials) - px))
-
-  # A model is given by its family and the use of the covariates of s (z). Each model starts from
-  # the solutions of its submodels, so its log-likelihood is never below theirs.
   one <- matrix(1.0, m, 1L)
   const_s <- constant_coef(Z_s)
-  engine <- function(fam, z) {
-    code <- switch(fam, Binomial = 0L, QBD2 = 1L, BetaBinomial = 2L, QPD2 = 3L)
-    Z <- if (z) Z_s else one
-    # `known` concerns kinks of the likelihood, which these models do not have
-    function(par, maxit = control$maxit, warm = FALSE, known = -Inf) {
-      qpd2_fit_cpp(
-        par_init = par, y = y, size = size, X = X, Z_s = Z, offset = off,
-        model_code = code, link_code = link_code,
-        link_s_code = link_s_code, link_r_code = link_r_code,
-        tau = as.double(tau),
-        maxit = maxit, reltol = control$reltol, gradtol = control$gradtol,
-        compute_fisher = (control$vcov.type == "expected"),
-        trace = control$trace
-      )
-    }
-  }
-  s_zero <- if (link.s == "log") -30.0 else 0.0
-  r_of <- function(v) if (link.r == "log") log(v) else v
-  p_low <- min((pmin(p0, 1 - p0) / size)[has_trials])
-  # Moment value of the dispersion predictor from the ratio phi_eb
-  s_mom <- if (link.s %in% c("softmin", "poly")) {
-    m_bar <- mean(pmin(p0, 1 - p0))
-    max(-5.0, min(3.0, log(max(0.05, 1 + (sqrt(phi_eb) - 1) / max(m_bar, 1e-3)))))
-  } else if (link.s == "identity") {
-    max(-0.85 * p_low, min(2.0, (sqrt(phi_eb) - 1) / mean(size)))
-  } else {
-    log(max(1e-3, (sqrt(max(1.01, phi_eb)) - 1) / mean(size)))
-  }
+  use_z <- family %in% c("QBD2", "QPD2") && !(ps == 1L && all(Z_s == 1.0))
 
-  # Slopes of either sign added to a constant predictor of s, for up to three covariates of s
-  sd_s <- apply(Z_s, 2L, sd)
-  vary_s <- which(sd_s > 1e-8)
-  slope_starts <- function(par) {
-    if (is.null(const_s) || length(vary_s) > 3L) return(list())
-    size_of <- if (link.s == "identity") 0.5 * p_low * c(-1, 1) else c(-3, -1, 1, 3)
-    out <- list()
-    for (j in vary_s) for (e in size_of / sd_s[j]) {
-      v <- par
-      v[px + seq_len(ps)] <- v[px + seq_len(ps)] - e * mean(Z_s[, j]) * const_s
-      v[px + j] <- v[px + j] + e
-      out <- c(out, list(v))
+  # Fit and engine of the model with the mean design X. mean0: solution of its constant-mean submodel,
+  # as a parameter vector of the model, or NULL.
+  search <- function(X, mean0 = NULL) {
+    px <- ncol(X)
+    # Stage 1 initialization: Binomial GLM + empirical extra-binomial ratio
+    bin_fit <- glm.fit(X, cbind(y, size - y), offset = off, family = binomial(link = link))
+    beta0 <- unname(coef(bin_fit))
+    beta0[is.na(beta0)] <- 0.0
+    p0 <- pmin(pmax(bin_fit$fitted.values, 1e-4), 1 - 1e-4)
+    phi_eb <- max(0.10, sum(((y - size * p0)^2 / (size * p0 * (1 - p0)))[has_trials]) /
+                    max(1, sum(has_trials) - px))
+
+    # A model is given by its family and the use of the covariates of s (z). Each model starts from
+    # the solutions of its submodels, so its log-likelihood is never below theirs.
+    engine <- function(fam, z) {
+      code <- switch(fam, Binomial = 0L, QBD2 = 1L, BetaBinomial = 2L, QPD2 = 3L)
+      Z <- if (z) Z_s else one
+      # `known` concerns kinks of the likelihood, which these models do not have
+      function(par, maxit = control$maxit, warm = FALSE, known = -Inf) {
+        qpd2_fit_cpp(
+          par_init = par, y = y, size = size, X = X, Z_s = Z, offset = off,
+          model_code = code, link_code = link_code,
+          link_s_code = link_s_code, link_r_code = link_r_code,
+          tau = as.double(tau),
+          maxit = maxit, reltol = control$reltol, gradtol = control$gradtol,
+          compute_fisher = (control$vcov.type == "expected"),
+          trace = control$trace
+        )
+      }
     }
-    # Log-type links: s near its lower limit on one side of a cut point of the covariate and
-    # rising to a moderate dispersion on the other side
-    if (link.s != "identity") for (j in vary_s) for (sgn in c(-1, 1)) {
-      v0 <- sgn * Z_s[, j]
-      # The last two cut points leave only the one or two most extreme values above them
-      ends <- sort(unique(v0), decreasing = TRUE)
-      ends <- if (length(ends) > 3L) (ends[1:2] + ends[2:3]) / 2 else numeric(0)
-      for (cut in c(quantile(v0, c(0.2, 0.5, 0.8), names = FALSE), ends)) {
-        low <- if (link.s == "log") -8 else 0
-        e <- (if (link.s == "log") 6 else 3) / max(max(v0) - cut, 1e-3 * sd_s[j])
+    s_zero <- if (link.s == "log") -30.0 else 0.0
+    r_of <- function(v) if (link.r == "log") log(v) else v
+    p_low <- min((pmin(p0, 1 - p0) / size)[has_trials])
+    # Moment value of the dispersion predictor from the ratio phi_eb
+    s_mom <- if (link.s %in% c("softmin", "poly")) {
+      m_bar <- mean(pmin(p0, 1 - p0))
+      max(-5.0, min(3.0, log(max(0.05, 1 + (sqrt(phi_eb) - 1) / max(m_bar, 1e-3)))))
+    } else if (link.s == "identity") {
+      max(-0.85 * p_low, min(2.0, (sqrt(phi_eb) - 1) / mean(size)))
+    } else {
+      log(max(1e-3, (sqrt(max(1.01, phi_eb)) - 1) / mean(size)))
+    }
+
+    # Slopes of either sign added to a constant predictor of s, for up to three covariates of s
+    sd_s <- apply(Z_s, 2L, sd)
+    vary_s <- which(sd_s > 1e-8)
+    slope_starts <- function(par) {
+      if (is.null(const_s) || length(vary_s) > 3L) return(list())
+      size_of <- if (link.s == "identity") 0.5 * p_low * c(-1, 1) else c(-3, -1, 1, 3)
+      out <- list()
+      for (j in vary_s) for (e in size_of / sd_s[j]) {
         v <- par
-        v[px + seq_len(ps)] <- (low - e * cut) * const_s
-        v[px + j] <- v[px + j] + sgn * e
+        v[px + seq_len(ps)] <- v[px + seq_len(ps)] - e * mean(Z_s[, j]) * const_s
+        v[px + j] <- v[px + j] + e
         out <- c(out, list(v))
       }
-    }
-    out
-  }
-
-  # Starts next to the faces for an identity link of s, from a QBD-II solution w: a maximum there can lie
-  # far from every solution with r near 0. run: the engine of the model.
-  face_starts <- function(w, z, run) {
-    k <- if (z) ps else 1L
-    up <- if (z) const_s else 1.0
-    # Observations with fewer than three trials do not separate r from s
-    use <- size >= 3L
-    if (link.s != "identity" || is.null(up) || !any(use)) return(list())
-    pr <- mean_prob(as.vector(X %*% w[seq_len(px)] + off), link)
-    s0 <- as.vector((if (z) Z_s else one) %*% w[px + seq_len(k)])
-    low <- pmin(pr$p, pr$q)
-    unit <- 1.0 / mean(size[use])
-    # Point near the face for a shift a of the midpoint u = s + r / 2 of w, where min(p, q) + size * s + r > 0
-    # bounds r by top = (min(p, q) + size * u) / (size / 2 - 1)
-    point <- function(a) {
-      top <- min(((low + size * (s0 + a)) / (size / 2 - 1.0))[use])
-      if (!is.finite(top) || top <= 0.0) return(NULL)
-      v <- w
-      v[px + seq_len(k)] <- v[px + seq_len(k)] + up * (a - 0.999 * top / 2)
-      c(v, r_of(0.999 * top))
-    }
-    value <- function(a) {
-      v <- point(a)
-      if (is.null(v)) return(-Inf)
-      f <- run(v, maxit = 0L)
-      if (isTRUE(f$valid) && is.finite(f$ll)) f$ll else -Inf
-    }
-    # Shifts: none, then a geometric grid up to 128 / mean(size)
-    shifts <- c(0.0, 0.25 * unit * 2^seq(0.0, 9.0, by = 0.5))
-    val <- vapply(shifts, value, 0)
-    n <- length(val)
-    # The two best local maxima over the grid, each refined between its neighbors
-    peak <- which(val > -Inf & val >= c(-Inf, val[-n]) & val >= c(val[-1L], -Inf))
-    peak <- utils::head(peak[order(-val[peak])], 2L)
-    best <- vapply(peak, function(i) {
-      lo <- shifts[max(i - 1L, 1L)]
-      hi <- shifts[min(i + 1L, n)]
-      o <- stats::optimize(value, c(lo, hi), maximum = TRUE, tol = 1e-3 * (hi - lo))
-      if (o$objective > val[i]) o$maximum else shifts[i]
-    }, 0)
-    # Two fixed shifts reach maxima that the profile at the mean coefficients of w does not show
-    Filter(Negate(is.null), lapply(c(best, 2.0 * unit, 16.0 * unit), point))
-  }
-
-  solved <- list()
-  solve_model <- function(fam, z) {
-    key <- paste(fam, z)
-    if (is.null(solved[[key]])) solved[[key]] <<- compute_model(fam, z)
-    as.vector(solved[[key]]$par)
-  }
-  compute_model <- function(fam, z) {
-    k <- if (z) ps else 1L
-    up <- if (z) const_s else 1.0
-    b <- seq_len(px)
-    starts <- nested <- list()
-    if (fam == "Binomial") {
-      starts <- list(beta0)
-      nested <- list(rep(0.0, px))
-    } else if (fam == "BetaBinomial") {
-      q <- solve_model("Binomial", FALSE)
-      nested <- list(c(q, -30.0))
-      num <- sum((y - size * p0)^2 - size * p0 * (1 - p0))
-      den <- sum(size^2 * p0 * (1 - p0) - (y - size * p0)^2)
-      r_mom <- if (den > 0 && num > 0) num / den else 1e-4
-      starts <- lapply(c(max(-6.0, min(2.0, log(max(1e-4, r_mom)))), -3.0), function(e) c(q, e))
-    } else if (fam == "QBD2") {
-      q <- solve_model("Binomial", FALSE)
-      if (z && !is.null(const_s)) {
-        w <- solve_model(fam, FALSE)
-        nested <- list(c(w[b], w[px + 1L] * const_s))
-      }
-      if (link.s != "log") {
-        nested <- c(nested, list(c(q, rep(0.0, k))))
-      } else if (!is.null(up)) {
-        nested <- c(nested, list(c(q, s_zero * up)))
-      }
-      alt <- switch(link.s, identity = c(-0.5 * p_low, 0.02), log = c(-6.0, -3.0), c(-2.0, 0.8))
-      starts <- c(nested[z], lapply(c(s_mom, alt), function(e) {
-        c(q, if (is.null(up)) rep(0.0, k) else e * up)
-      }))
-      if (z && !is.null(const_s)) starts <- c(starts, slope_starts(nested[[1L]]))
-    } else {
-      w <- solve_model("QBD2", z)
-      bb <- solve_model("BetaBinomial", FALSE)
-      if (z && !is.null(const_s)) {
-        v <- solve_model(fam, FALSE)
-        nested <- list(c(v[b], v[px + 1L] * const_s, v[px + 2L]))
-      }
-      if (length(nested)) {
-        near <- if (link.s == "log") -4.0 else 0.0
-        bb_start <- c(bb[b], near * const_s, r_of(max(exp(bb[px + 1L]), 0.05)))
-        starts <- c(nested, slope_starts(nested[[1L]]), slope_starts(bb_start))
-      }
-      nested <- c(nested, list(c(w, if (link.r == "log") -30.0 else 0.0)))
-      if (!is.null(up) || link.s != "log") {
-        zero <- if (link.s == "log") s_zero * up else rep(0.0, k)
-        nested <- c(nested, list(c(bb[b], zero, r_of(exp(bb[px + 1L])))))
-      }
-      # The score vanishes along (s, r) = (-1/2, 1) at r = 0, so the start leaves r = 0 that way
-      for (e in c(1e-6, 1e-3, 1e-2, 0.1)) {
-        v <- w
-        if (link.s == "identity" && !is.null(up)) v[px + seq_len(k)] <- v[px + seq_len(k)] - up * e / 2
-        starts <- c(starts, list(c(v, r_of(e))))
-      }
-      starts <- c(starts, face_starts(w, z, engine(fam, z)))
-      if (!is.null(up)) {
-        near <- switch(link.s, identity = 1e-3, log = -4.0, 0.05)
-        for (e in c(near, if (link.s != "log") -near)) {
-          starts <- c(starts, list(c(bb[b], e * up, r_of(exp(bb[px + 1L])))))
+      # Log-type links: s near its lower limit on one side of a cut point of the covariate and
+      # rising to a moderate dispersion on the other side
+      if (link.s != "identity") for (j in vary_s) for (sgn in c(-1, 1)) {
+        v0 <- sgn * Z_s[, j]
+        # The last two cut points leave only the one or two most extreme values above them
+        ends <- sort(unique(v0), decreasing = TRUE)
+        ends <- if (length(ends) > 3L) (ends[1:2] + ends[2:3]) / 2 else numeric(0)
+        for (cut in c(quantile(v0, c(0.2, 0.5, 0.8), names = FALSE), ends)) {
+          low <- if (link.s == "log") -8 else 0
+          e <- (if (link.s == "log") 6 else 3) / max(max(v0) - cut, 1e-3 * sd_s[j])
+          v <- par
+          v[px + seq_len(ps)] <- (low - e * cut) * const_s
+          v[px + j] <- v[px + j] + sgn * e
+          out <- c(out, list(v))
         }
       }
+      out
     }
-    walls <- (fam %in% c("QBD2", "QPD2") && link.s == "identity") || (fam == "QPD2" && link.r == "identity")
-    best_fit(starts, nested, engine(fam, z), screen = if (walls) 0L else 6L)
+
+    # Starts next to the faces for an identity link of s, from a QBD-II solution w: a maximum there can lie
+    # far from every solution with r near 0. run: the engine of the model.
+    face_starts <- function(w, z, run) {
+      k <- if (z) ps else 1L
+      up <- if (z) const_s else 1.0
+      # Observations with fewer than three trials do not separate r from s
+      use <- size >= 3L
+      if (link.s != "identity" || is.null(up) || !any(use)) return(list())
+      pr <- mean_prob(as.vector(X %*% w[seq_len(px)] + off), link)
+      s0 <- as.vector((if (z) Z_s else one) %*% w[px + seq_len(k)])
+      low <- pmin(pr$p, pr$q)
+      unit <- 1.0 / mean(size[use])
+      # Point near the face for a shift a of the midpoint u = s + r / 2 of w, where min(p, q) + size * s + r > 0
+      # bounds r by top = (min(p, q) + size * u) / (size / 2 - 1)
+      point <- function(a) {
+        top <- min(((low + size * (s0 + a)) / (size / 2 - 1.0))[use])
+        if (!is.finite(top) || top <= 0.0) return(NULL)
+        v <- w
+        v[px + seq_len(k)] <- v[px + seq_len(k)] + up * (a - 0.999 * top / 2)
+        c(v, r_of(0.999 * top))
+      }
+      value <- function(a) {
+        v <- point(a)
+        if (is.null(v)) return(-Inf)
+        f <- run(v, maxit = 0L)
+        if (isTRUE(f$valid) && is.finite(f$ll)) f$ll else -Inf
+      }
+      # Shifts: none, then a geometric grid up to 128 / mean(size)
+      shifts <- c(0.0, 0.25 * unit * 2^seq(0.0, 9.0, by = 0.5))
+      val <- vapply(shifts, value, 0)
+      n <- length(val)
+      # The two best local maxima over the grid, each refined between its neighbors
+      peak <- which(val > -Inf & val >= c(-Inf, val[-n]) & val >= c(val[-1L], -Inf))
+      peak <- utils::head(peak[order(-val[peak])], 2L)
+      best <- vapply(peak, function(i) {
+        lo <- shifts[max(i - 1L, 1L)]
+        hi <- shifts[min(i + 1L, n)]
+        o <- stats::optimize(value, c(lo, hi), maximum = TRUE, tol = 1e-3 * (hi - lo))
+        if (o$objective > val[i]) o$maximum else shifts[i]
+      }, 0)
+      # Two fixed shifts reach maxima that the profile at the mean coefficients of w does not show
+      Filter(Negate(is.null), lapply(c(best, 2.0 * unit, 16.0 * unit), point))
+    }
+
+    solved <- list()
+    solve_model <- function(fam, z) {
+      key <- paste(fam, z)
+      if (is.null(solved[[key]])) solved[[key]] <<- compute_model(fam, z)
+      as.vector(solved[[key]]$par)
+    }
+    compute_model <- function(fam, z) {
+      k <- if (z) ps else 1L
+      up <- if (z) const_s else 1.0
+      b <- seq_len(px)
+      starts <- nested <- list()
+      if (fam == "Binomial") {
+        starts <- list(beta0)
+        nested <- list(rep(0.0, px))
+      } else if (fam == "BetaBinomial") {
+        q <- solve_model("Binomial", FALSE)
+        nested <- list(c(q, -30.0))
+        num <- sum((y - size * p0)^2 - size * p0 * (1 - p0))
+        den <- sum(size^2 * p0 * (1 - p0) - (y - size * p0)^2)
+        r_mom <- if (den > 0 && num > 0) num / den else 1e-4
+        starts <- lapply(c(max(-6.0, min(2.0, log(max(1e-4, r_mom)))), -3.0), function(e) c(q, e))
+      } else if (fam == "QBD2") {
+        q <- solve_model("Binomial", FALSE)
+        if (z && !is.null(const_s)) {
+          w <- solve_model(fam, FALSE)
+          nested <- list(c(w[b], w[px + 1L] * const_s))
+        }
+        if (link.s != "log") {
+          nested <- c(nested, list(c(q, rep(0.0, k))))
+        } else if (!is.null(up)) {
+          nested <- c(nested, list(c(q, s_zero * up)))
+        }
+        alt <- switch(link.s, identity = c(-0.5 * p_low, 0.02), log = c(-6.0, -3.0), c(-2.0, 0.8))
+        starts <- c(nested[z], lapply(c(s_mom, alt), function(e) {
+          c(q, if (is.null(up)) rep(0.0, k) else e * up)
+        }))
+        if (z && !is.null(const_s)) starts <- c(starts, slope_starts(nested[[1L]]))
+      } else {
+        w <- solve_model("QBD2", z)
+        bb <- solve_model("BetaBinomial", FALSE)
+        if (z && !is.null(const_s)) {
+          v <- solve_model(fam, FALSE)
+          nested <- list(c(v[b], v[px + 1L] * const_s, v[px + 2L]))
+        }
+        if (length(nested)) {
+          near <- if (link.s == "log") -4.0 else 0.0
+          bb_start <- c(bb[b], near * const_s, r_of(max(exp(bb[px + 1L]), 0.05)))
+          starts <- c(nested, slope_starts(nested[[1L]]), slope_starts(bb_start))
+        }
+        nested <- c(nested, list(c(w, if (link.r == "log") -30.0 else 0.0)))
+        # Solution of the same model with a constant mean
+        if (!is.null(mean0) && z == use_z) nested <- c(nested, list(mean0))
+        if (!is.null(up) || link.s != "log") {
+          zero <- if (link.s == "log") s_zero * up else rep(0.0, k)
+          nested <- c(nested, list(c(bb[b], zero, r_of(exp(bb[px + 1L])))))
+        }
+        # The score vanishes along (s, r) = (-1/2, 1) at r = 0, so the start leaves r = 0 that way
+        for (e in c(1e-6, 1e-3, 1e-2, 0.1)) {
+          v <- w
+          if (link.s == "identity" && !is.null(up)) v[px + seq_len(k)] <- v[px + seq_len(k)] - up * e / 2
+          starts <- c(starts, list(c(v, r_of(e))))
+        }
+        starts <- c(starts, face_starts(w, z, engine(fam, z)))
+        if (!is.null(up)) {
+          near <- switch(link.s, identity = 1e-3, log = -4.0, 0.05)
+          for (e in c(near, if (link.s != "log") -near)) {
+            starts <- c(starts, list(c(bb[b], e * up, r_of(exp(bb[px + 1L])))))
+          }
+        }
+      }
+      walls <- (fam %in% c("QBD2", "QPD2") && link.s == "identity") || (fam == "QPD2" && link.r == "identity")
+      best_fit(starts, nested, engine(fam, z), screen = if (walls) 0L else 6L)
+    }
+    solve_model(family, use_z)
+    list(fit = solved[[paste(family, use_z)]], run = engine(family, use_z))
   }
-  use_z <- family %in% c("QBD2", "QPD2") && !(ps == 1L && all(Z_s == 1.0))
-  solve_model(family, use_z)
-  fit <- solved[[paste(family, use_z)]]
+  # Covariates move the mean coefficients of the QBD-II fit away from a maximum on a face, so the
+  # solution of the model with a constant mean is also a start
+  mean0 <- NULL
+  # Rows without trials carry no information and need not fit the constant
+  const_x <- constant_coef(X[has_trials, , drop = FALSE])
+  if (family == "QPD2" && link.s == "identity" && px > 1L && !is.null(const_x) && !is.null(const_s)) {
+    f0 <- tryCatch(search(one)$fit, error = function(e) NULL)
+    if (!is.null(f0) && isTRUE(f0$valid)) mean0 <- c(f0$par[1L] * const_x, f0$par[-1L])
+  }
+  found <- search(X, mean0)
+  fit <- found$fit
 
   if (family == "QPD2" && link.r == "identity") {
     # Coefficients that shift s by a constant for every observation, where the link of s allows it
     shift <- if (link.s == "identity") const_s else if (link.s == "log" && ps == 1L && all(Z_s == 1.0)) 1.0
     if (!is.null(shift)) {
-      fit <- nonnegative_r(fit, engine(family, use_z), px + seq_len(ps), px + ps + 1L, shift, link.s == "log",
+      fit <- nonnegative_r(fit, found$run, px + seq_len(ps), px + ps + 1L, shift, link.s == "log",
                            size = apply(abs(Z_s), 2L, max))
     }
   }

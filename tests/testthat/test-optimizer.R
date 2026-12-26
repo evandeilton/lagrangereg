@@ -321,3 +321,23 @@ test_that("QPD-II with identity links reaches a maximum on a face far from the Q
   expect_gt(as.numeric(logLik(q1)) - as.numeric(logLik(q0)), 1.9)
   expect_equal(unname(q1$r[1]), 13.537, tolerance = 1e-3)
 })
+
+test_that("QPD-II with a term in the mean is not below its constant-mean fit", {
+  # Sample without the count 0, whose maximum lies on a face of the parameter space
+  y <- rep(1:8, c(3, 7, 6, 4, 6, 8, 2, 4))
+  d <- data.frame(y = y, f = 8L - y, g = gl(2, 1, length(y)))
+  m0 <- qpdreg(cbind(y, f) ~ 1, data = d, family = "QPD2", link.s = "identity")
+  m1 <- qpdreg(cbind(y, f) ~ g, data = d, family = "QPD2", link.s = "identity")
+  expect_gte(as.numeric(logLik(m1)), as.numeric(logLik(m0)) - 1e-8)
+  expect_identical(m1$convergence, 4L)
+})
+
+test_that("the constant-mean start of the QPD-II ignores rows without trials", {
+  y <- rep(1:8, c(3, 7, 6, 4, 6, 8, 2, 4))
+  d <- data.frame(y = y, f = 8L - y, g = as.numeric(gl(2, 1, length(y))) - 1)
+  m0 <- qpdreg(cbind(y, f) ~ 1, data = d, family = "QPD2", link.s = "identity")
+  # A row with zero trials whose mean design is not in the span of the others' constant
+  d0 <- rbind(d, data.frame(y = 0L, f = 0L, g = 5))
+  m1 <- qpdreg(cbind(y, f) ~ 0 + g + I(1 - g), data = d0, family = "QPD2", link.s = "identity")
+  expect_gte(as.numeric(logLik(m1)), as.numeric(logLik(m0)) - 1e-8)
+})
