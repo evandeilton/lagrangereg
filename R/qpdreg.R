@@ -96,12 +96,16 @@
 #' `formula.s`, the QPD-II is also started next to the faces of the admissible
 #' region, where a sample without one of the counts 0 and `size` can have its
 #' maximum (code 4) far from the Quasi-Binomial II fit. For some samples the
-#' log-likelihood increases along a face without attaining a maximum; the fit
-#' then ends with a very large \eqn{r}{r} and code 6. With terms in `formula`
-#' the model with a constant mean is solved first and its solution is one of the
-#' starts, so the fit is not below that of its constant-mean submodel. The other
-#' links of \eqn{s}{s} have no such starts, and a maximum of this kind, which they
-#' reach with a negative \eqn{r}{r}, can be missed.
+#' log-likelihood increases along a face without attaining a maximum. The fit
+#' then ends with a very large \eqn{r}{r} and code 6 or 4, or, with
+#' `link.r = "log"`, usually at a smaller \eqn{r}{r} with code 1 and its warning.
+#' The reported log-likelihood is then slightly below the supremum, by more with
+#' `link.r = "log"`. With terms in `formula` the model with a constant mean is
+#' solved first and its solution is one of the starts, so the fit is not below
+#' that of its constant-mean submodel; a warning is given when that submodel
+#' cannot be fitted. The other links of \eqn{s}{s} have no such starts, and a
+#' maximum of this kind, which they reach with a negative \eqn{r}{r}, can be
+#' missed.
 #'
 #' ## Data
 #' The response is a two-column matrix of non-negative integers, successes and
@@ -528,8 +532,14 @@ qpdreg <- function(formula,
   # Rows without trials carry no information and need not fit the constant
   const_x <- constant_coef(X[has_trials, , drop = FALSE])
   if (family == "QPD2" && link.s == "identity" && px > 1L && !is.null(const_x) && !is.null(const_s)) {
-    f0 <- tryCatch(search(one)$fit, error = function(e) NULL)
-    if (!is.null(f0) && isTRUE(f0$valid)) mean0 <- c(f0$par[1L] * const_x, f0$par[-1L])
+    mean0 <- tryCatch({
+      par0 <- as.vector(search(one)$fit$par)
+      c(par0[1L] * const_x, par0[-1L])
+    }, error = function(e) {
+      warning("The submodel with a constant mean could not be fitted (", conditionMessage(e),
+              "): the log-likelihood of the fit may be below that of this submodel.", call. = FALSE)
+      NULL
+    })
   }
   found <- search(X, mean0)
   fit <- found$fit

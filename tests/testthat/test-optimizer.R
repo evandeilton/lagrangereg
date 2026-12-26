@@ -332,12 +332,34 @@ test_that("QPD-II with a term in the mean is not below its constant-mean fit", {
   expect_identical(m1$convergence, 4L)
 })
 
+# Counts of 0 to 17 successes in two groups, without the counts 0 and 17, and a row without trials
+# whose mean design does not fit the constant of the others
+two_groups <- function() {
+  a <- c(0, 0, 4, 5, 15, 8, 10, 17, 16, 7, 12, 4, 9, 12, 1, 3, 2, 0)
+  b <- c(0, 2, 2, 5, 4, 8, 15, 14, 16, 9, 11, 17, 8, 7, 5, 0, 2, 0)
+  y <- c(rep(0:17, a), rep(0:17, b))
+  d <- data.frame(y = y, f = 17 - y, k1 = rep(1:0, each = 125), k2 = rep(0:1, each = 125))
+  rbind(d, data.frame(y = 0, f = 0, k1 = 0, k2 = 3))
+}
+
 test_that("the constant-mean start of the QPD-II ignores rows without trials", {
-  y <- rep(1:8, c(3, 7, 6, 4, 6, 8, 2, 4))
-  d <- data.frame(y = y, f = 8L - y, g = as.numeric(gl(2, 1, length(y))) - 1)
+  d <- two_groups()
   m0 <- qpdreg(cbind(y, f) ~ 1, data = d, family = "QPD2", link.s = "identity")
-  # A row with zero trials whose mean design is not in the span of the others' constant
-  d0 <- rbind(d, data.frame(y = 0L, f = 0L, g = 5))
-  m1 <- qpdreg(cbind(y, f) ~ 0 + g + I(1 - g), data = d0, family = "QPD2", link.s = "identity")
-  expect_gte(as.numeric(logLik(m1)), as.numeric(logLik(m0)) - 1e-8)
+  m1 <- qpdreg(cbind(y, f) ~ 0 + k1 + k2, data = d, family = "QPD2", link.s = "identity")
+  # The solution with r = 0 has -650.98681
+  expect_equal(m0$logLik, -650.71238984, tolerance = 1e-9)
+  expect_gte(m1$logLik, m0$logLik - 1e-8)
+})
+
+test_that("a constant-mean submodel of the QPD-II that cannot be fitted gives a warning", {
+  engine <- qpd2_fit_cpp
+  local_mocked_bindings(qpd2_fit_cpp = function(par_init, y, size, X, ...) {
+    if (ncol(X) == 1L) stop("no fit")
+    engine(par_init, y, size, X, ...)
+  }, .package = "lagrangereg")
+  expect_warning(
+    m <- qpdreg(cbind(y, f) ~ 0 + k1 + k2, data = two_groups(), family = "QPD2", link.s = "identity"),
+    "constant mean could not be fitted (no fit)", fixed = TRUE
+  )
+  expect_equal(m$logLik, -650.98680745, tolerance = 1e-9)
 })

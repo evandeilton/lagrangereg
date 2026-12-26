@@ -72,7 +72,11 @@ for the parameters that change along the flat directions. It includes interior
 QPD-II solutions with \eqn{r = 0} under an identity link for \eqn{r}, where
 the scores of \eqn{s} and \eqn{r} are proportional. The likelihood is even
 in \eqn{r} at fixed \eqn{s + r/2}{s + r/2}, so the covariance of the other
-coefficients is the one of the model with \eqn{r = 0}.}
+coefficients is the one of the model with \eqn{r = 0}. The code does not
+imply \eqn{r = 0}: when the log-likelihood increases along a face of the
+admissible region as \eqn{r} grows without bound, a QPD-II fit with identity
+links ends with a very large \eqn{r} and this code or code 4, and its value
+is slightly below the supremum.}
 \item{7}{Supremum approached as a parameter runs to its limit, for example
 \code{eta.beta} to \eqn{-\infty}{-Inf} when \eqn{\beta = 0}{beta = 0}, or a
 zero-inflation intercept to \eqn{-\infty}{-Inf} when there is no
