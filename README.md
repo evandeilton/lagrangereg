@@ -38,6 +38,13 @@ lrtest(gp, zi)
 `lrtest()` uses a chi-square distribution or, for one parameter on the boundary
 of the parameter space, a mixture. For other nonregular comparisons, such as a
 zero-inflation submodel with covariates, the p-value is `NA`; see `?lrtest`.
+For pairs of `lkdreg()` fits, such as the test of `beta = 0` (GPD against LKD),
+`lrtest(m0, m1, reference = "bootstrap")` computes it by a parametric bootstrap
+from the null fit; pairs with a chi-square reference give an error. The
+asymptotic level of this test is proved for GPD against LKD without covariates,
+offset or zero inflation, with `phi > 1` and both models fitted with
+`regime = "full"`; in other cases the result carries a note that says which of
+these conditions are not met.
 
 The mean is `mu` and the variance is `phi * mu` when
 `phi >= max(1 - beta, 1 / (1 - beta))`. Below this bound, which includes

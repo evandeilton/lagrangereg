@@ -7,12 +7,29 @@
 \usage{
 lrtest(object, ...)
 
-\method{lrtest}{lagrangereg}(object, ...)
+\method{lrtest}{lagrangereg}(
+  object,
+  ...,
+  reference = c("default", "bootstrap"),
+  R = 999L,
+  seed = NULL
+)
 }
 \arguments{
 \item{object}{A fitted model of class \code{"lagrangereg"}.}
 
 \item{...}{The second fitted model, of class \code{"lagrangereg"}.}
+
+\item{reference}{\code{"default"} for the distributions of the section Reference
+distribution, or \code{"bootstrap"} for the parametric bootstrap. This argument and the
+next two must be given by their full names.}
+
+\item{R}{Number of bootstrap responses, a positive whole number (default \code{999L}).
+The p-value is at least \code{1/(R + 1)}. Used with \code{reference = "bootstrap"} only.}
+
+\item{seed}{Seed of the bootstrap, used as in \code{\link[stats:simulate]{stats::simulate()}}: \code{NULL} (default)
+continues the random number stream of the session; a value is passed to
+\code{\link[=set.seed]{set.seed()}}, and the state of the generator is restored afterwards.}
 }
 \value{
 A list of class \code{"lrtest.lagrangereg"} with components
@@ -21,6 +38,18 @@ A list of class \code{"lrtest.lagrangereg"} with components
 \code{null.distribution} (the reference distribution used) and \code{note} (the null
 value on the boundary or the reason for \code{NA}; empty in regular cases). Its
 print method returns the object invisibly.
+
+With \code{reference = "bootstrap"}, \code{p.value} is the bootstrap p-value, \code{note} names the
+conditions of the asymptotic theory that are not met (empty when all are), and there
+are two more components:
+\item{p.mixture}{the p-value of the mixture
+\eqn{0.5\chi^2_0 + 0.5\chi^2_1}{0.5 chi2_0 + 0.5 chi2_1}, or \code{NA} when a condition
+is not met.}
+\item{bootstrap}{a list with \code{R}; \code{statistic}, the \code{R} values
+\eqn{\Lambda^*_b}{LR*_b}, \code{NA} for a failed refit and with values in
+\eqn{[-10^{-6}, 0)}{[-1e-6, 0)} set to 0; \code{failed}, the number of failed refits;
+\code{negative}, the number of values below -1e-6; and \code{seed}, the seed or the state of
+the generator before the first draw.}
 }
 \description{
 Compares a null model with a larger alternative model by twice the
@@ -83,6 +112,53 @@ a null fit with \code{convergence} code 4 to 7, which is not an interior
 maximum.
 }
 }
+
+\subsection{Parametric bootstrap}{
+
+With \code{reference = "bootstrap"} the p-value comes from responses drawn from the
+fitted null model. It is available for the pairs of \code{\link[=lkdreg]{lkdreg()}} fits whose
+difference is unknown or a boundary, and is meant for the test of
+\eqn{\beta = 0}{beta = 0}, GPD against LKD. Each of the \code{R} responses
+\eqn{y^*_b}{y*_b} is drawn from the law of the null fit, with its designs, offset
+and zero inflation, and both models are fitted to it with the settings of the
+original fits, which gives \eqn{\Lambda^*_b}{LR*_b}. The p-value is
+\deqn{p = \frac{1 + \#\{b : \Lambda^*_b \ge \Lambda\}}{R + 1},}{p = (1 + #{b : LR*_b >= LR}) / (R + 1),}
+where the comparison has a tolerance of 1e-6, so that
+\eqn{\Lambda = 0}{LR = 0} gives \eqn{p = 1}{p = 1}. A replicate has an unknown
+statistic when a refit gives an error or ends with \code{convergence} code 1 or 3, or
+when the larger model has \eqn{\Lambda^*_b < -10^{-6}}{LR*_b < -1e-6}. It then counts
+as \eqn{\Lambda^*_b \ge \Lambda}{LR*_b >= LR}, which can only make the p-value
+larger. The numbers of these replicates are returned and printed, with a warning when
+they are more than 5\% of \code{R}.
+
+The responses are drawn under the null hypothesis because drawing them from the
+larger fit is not valid: for GPD against LKD under the conditions of the next
+paragraph, the probability of rejection then tends to 0 at every level below 1/2.
+
+The asymptotic theory covers GPD against LKD for independent and identically
+distributed counts (constant submodels and offset, no zero inflation) with
+\eqn{\phi > 1}{phi > 1} and both models fitted with \code{regime = "full"}, that is, over
+\eqn{\phi \ge \phi_{\min}(\beta)}{phi >= phi_min(beta)}. The shape enters the law
+through \eqn{\xi = \beta^2/(1 - \beta)}{xi = beta^2/(1 - beta)}, and
+\eqn{\xi = 0}{xi = 0} is on the boundary of a regular model in
+\eqn{(\mu, \phi, \xi)}{(mu, phi, xi)}. The statistic then tends to
+\eqn{0.5\chi^2_0 + 0.5\chi^2_1}{0.5 chi2_0 + 0.5 chi2_1} (Self and Liang, 1987,
+Case 5), and the bootstrap test has the nominal level, below 1/2, as the sample size
+and \code{R} grow. The p-value of this mixture is returned as \code{p.mixture}. The mixture can be a poor
+approximation in samples of ordinary size when \eqn{\phi}{phi} is not large, and the
+test based on it is then conservative.
+
+In all other cases the result is a parametric bootstrap whose validity is not proved,
+and \code{note} says which conditions are not met. This includes models with covariates,
+offsets or zero inflation, the regimes \code{"auto"} and \code{"truncated"},
+\eqn{\phi \le 1}{phi <= 1} and hypotheses at a support change. The conditions on
+\eqn{\phi}{phi} are checked at the estimate. In samples of moderate size the test
+can be conservative, mostly at levels of 1\% or less and for \eqn{\phi}{phi} above
+but near 1.
+
+The time is that of \code{R} fits of each model, in one thread; the regimes \code{"auto"} and
+\code{"truncated"} take longer than \code{"full"}.
+}
 }
 \examples{
 set.seed(1)
@@ -103,6 +179,16 @@ if (requireNamespace("aod", quietly = TRUE)) {
   test <- lrtest(m0, m1)
   print(test)
   print(test$p.value)
+}
+
+# Test of beta = 0 by the bootstrap, with both fits over phi >= phi_min(beta).
+# R = 999 is preferable to the small value used here.
+set.seed(4)
+y <- lagrangedist::rlkd(300, mu = 3, phi = 4, beta = 0.7)
+gpd <- lkdreg(y ~ 1, family = "GPD", regime = "full")
+lkd <- lkdreg(y ~ 1, family = "LKD", regime = "full")
+\donttest{
+lrtest(gpd, lkd, reference = "bootstrap", R = 199, seed = 1)
 }
 
 }

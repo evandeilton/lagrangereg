@@ -489,8 +489,61 @@ residuals.lagrangereg <- function(object, type = c("quantile", "pearson", "respo
 #'     maximum.
 #' }
 #'
+#' ## Parametric bootstrap
+#' With `reference = "bootstrap"` the p-value comes from responses drawn from the
+#' fitted null model. It is available for the pairs of [lkdreg()] fits whose
+#' difference is unknown or a boundary, and is meant for the test of
+#' \eqn{\beta = 0}{beta = 0}, GPD against LKD. Each of the `R` responses
+#' \eqn{y^*_b}{y*_b} is drawn from the law of the null fit, with its designs, offset
+#' and zero inflation, and both models are fitted to it with the settings of the
+#' original fits, which gives \eqn{\Lambda^*_b}{LR*_b}. The p-value is
+#' \deqn{p = \frac{1 + \#\{b : \Lambda^*_b \ge \Lambda\}}{R + 1},}{p = (1 + #{b : LR*_b >= LR}) / (R + 1),}
+#' where the comparison has a tolerance of 1e-6, so that
+#' \eqn{\Lambda = 0}{LR = 0} gives \eqn{p = 1}{p = 1}. A replicate has an unknown
+#' statistic when a refit gives an error or ends with `convergence` code 1 or 3, or
+#' when the larger model has \eqn{\Lambda^*_b < -10^{-6}}{LR*_b < -1e-6}. It then counts
+#' as \eqn{\Lambda^*_b \ge \Lambda}{LR*_b >= LR}, which can only make the p-value
+#' larger. The numbers of these replicates are returned and printed, with a warning when
+#' they are more than 5% of `R`.
+#'
+#' The responses are drawn under the null hypothesis because drawing them from the
+#' larger fit is not valid: for GPD against LKD under the conditions of the next
+#' paragraph, the probability of rejection then tends to 0 at every level below 1/2.
+#'
+#' The asymptotic theory covers GPD against LKD for independent and identically
+#' distributed counts (constant submodels and offset, no zero inflation) with
+#' \eqn{\phi > 1}{phi > 1} and both models fitted with `regime = "full"`, that is, over
+#' \eqn{\phi \ge \phi_{\min}(\beta)}{phi >= phi_min(beta)}. The shape enters the law
+#' through \eqn{\xi = \beta^2/(1 - \beta)}{xi = beta^2/(1 - beta)}, and
+#' \eqn{\xi = 0}{xi = 0} is on the boundary of a regular model in
+#' \eqn{(\mu, \phi, \xi)}{(mu, phi, xi)}. The statistic then tends to
+#' \eqn{0.5\chi^2_0 + 0.5\chi^2_1}{0.5 chi2_0 + 0.5 chi2_1} (Self and Liang, 1987,
+#' Case 5), and the bootstrap test has the nominal level, below 1/2, as the sample size
+#' and `R` grow. The p-value of this mixture is returned as `p.mixture`. The mixture can be a poor
+#' approximation in samples of ordinary size when \eqn{\phi}{phi} is not large, and the
+#' test based on it is then conservative.
+#'
+#' In all other cases the result is a parametric bootstrap whose validity is not proved,
+#' and `note` says which conditions are not met. This includes models with covariates,
+#' offsets or zero inflation, the regimes `"auto"` and `"truncated"`,
+#' \eqn{\phi \le 1}{phi <= 1} and hypotheses at a support change. The conditions on
+#' \eqn{\phi}{phi} are checked at the estimate. In samples of moderate size the test
+#' can be conservative, mostly at levels of 1% or less and for \eqn{\phi}{phi} above
+#' but near 1.
+#'
+#' The time is that of `R` fits of each model, in one thread; the regimes `"auto"` and
+#' `"truncated"` take longer than `"full"`.
+#'
 #' @param object A fitted model of class `"lagrangereg"`.
 #' @param ... The second fitted model, of class `"lagrangereg"`.
+#' @param reference `"default"` for the distributions of the section Reference
+#'   distribution, or `"bootstrap"` for the parametric bootstrap. This argument and the
+#'   next two must be given by their full names.
+#' @param R Number of bootstrap responses, a positive whole number (default `999L`).
+#'   The p-value is at least `1/(R + 1)`. Used with `reference = "bootstrap"` only.
+#' @param seed Seed of the bootstrap, used as in [stats::simulate()]: `NULL` (default)
+#'   continues the random number stream of the session; a value is passed to
+#'   [set.seed()], and the state of the generator is restored afterwards.
 #'
 #' @return A list of class `"lrtest.lagrangereg"` with components
 #'   `null.family`, `alt.family`, `logLik.null`, `logLik.alt`, `statistic`,
@@ -498,6 +551,18 @@ residuals.lagrangereg <- function(object, type = c("quantile", "pearson", "respo
 #'   `null.distribution` (the reference distribution used) and `note` (the null
 #'   value on the boundary or the reason for `NA`; empty in regular cases). Its
 #'   print method returns the object invisibly.
+#'
+#'   With `reference = "bootstrap"`, `p.value` is the bootstrap p-value, `note` names the
+#'   conditions of the asymptotic theory that are not met (empty when all are), and there
+#'   are two more components:
+#' \item{p.mixture}{the p-value of the mixture
+#'   \eqn{0.5\chi^2_0 + 0.5\chi^2_1}{0.5 chi2_0 + 0.5 chi2_1}, or `NA` when a condition
+#'   is not met.}
+#' \item{bootstrap}{a list with `R`; `statistic`, the `R` values
+#'   \eqn{\Lambda^*_b}{LR*_b}, `NA` for a failed refit and with values in
+#'   \eqn{[-10^{-6}, 0)}{[-1e-6, 0)} set to 0; `failed`, the number of failed refits;
+#'   `negative`, the number of values below -1e-6; and `seed`, the seed or the state of
+#'   the generator before the first draw.}
 #'
 #' @references
 #' Self, S. G. and Liang, K.-Y. (1987). Asymptotic properties of maximum
@@ -530,16 +595,27 @@ residuals.lagrangereg <- function(object, type = c("quantile", "pearson", "respo
 #'   print(test$p.value)
 #' }
 #'
+#' # Test of beta = 0 by the bootstrap, with both fits over phi >= phi_min(beta).
+#' # R = 999 is preferable to the small value used here.
+#' set.seed(4)
+#' y <- lagrangedist::rlkd(300, mu = 3, phi = 4, beta = 0.7)
+#' gpd <- lkdreg(y ~ 1, family = "GPD", regime = "full")
+#' lkd <- lkdreg(y ~ 1, family = "LKD", regime = "full")
+#' \donttest{
+#' lrtest(gpd, lkd, reference = "bootstrap", R = 199, seed = 1)
+#' }
+#'
 #' @export
 lrtest <- function(object, ...) UseMethod("lrtest")
 
 #' @rdname lrtest
 #' @export
-lrtest.lagrangereg <- function(object, ...) {
+lrtest.lagrangereg <- function(object, ..., reference = c("default", "bootstrap"), R = 999L, seed = NULL) {
   models <- list(object, ...)
   if (length(models) != 2L || !all(vapply(models, inherits, NA, "lagrangereg"))) {
     stop("lrtest() requires two nested models of class \"lagrangereg\".", call. = FALSE)
   }
+  reference <- match.arg(reference)
   if (models[[1L]]$df > models[[2L]]$df) models <- rev(models)
   m0 <- models[[1L]]
   m1 <- models[[2L]]
@@ -554,13 +630,14 @@ lrtest.lagrangereg <- function(object, ...) {
   stat <- max(0.0, 2.0 * gain)
   df <- as.integer(m1$df - m0$df)
   ref <- lrt_reference(m0, m1, df)
+  # At a boundary estimate the two log-likelihoods agree up to the optimizer tolerance
+  mixture <- if (stat < 1e-6) 1.0 else 0.5 * pchisq(stat, df = 1, lower.tail = FALSE)
   pval <- switch(ref$kind,
     regular = pchisq(stat, df = df, lower.tail = FALSE),
-    # At a boundary estimate the two log-likelihoods agree up to the optimizer tolerance
-    boundary = if (stat < 1e-6) 1.0 else 0.5 * pchisq(stat, df = 1, lower.tail = FALSE),
+    boundary = mixture,
     unknown = NA_real_
   )
-  structure(list(
+  out <- structure(list(
     null.family = m0$family, alt.family = m1$family,
     logLik.null = m0$logLik, logLik.alt = m1$logLik,
     statistic = stat, df = df, p.value = pval,
@@ -571,6 +648,48 @@ lrtest.lagrangereg <- function(object, ...) {
     ),
     note = ref$note
   ), class = "lrtest.lagrangereg")
+  if (reference == "default") return(out)
+
+  check_number(R, "R", whole = TRUE)
+  if (m0$model.type != "count") {
+    stop("reference = \"bootstrap\" is available for lkdreg() fits only.", call. = FALSE)
+  }
+  if (ref$kind == "regular") {
+    stop("The chi-square distribution applies to these models; use reference = \"default\".", call. = FALSE)
+  }
+  if (any(c(m0$convergence, m1$convergence) %in% c(1L, 3L))) {
+    stop("reference = \"bootstrap\" requires fits that converged.", call. = FALSE)
+  }
+  # The seed is handled as in stats::simulate()
+  if (!exists(".Random.seed", envir = .GlobalEnv, inherits = FALSE)) runif(1L)
+  old <- used <- get(".Random.seed", envir = .GlobalEnv)
+  if (!is.null(seed)) {
+    on.exit(assign(".Random.seed", old, envir = .GlobalEnv))
+    set.seed(seed)
+    used <- structure(seed, kind = as.list(RNGkind()))
+  }
+  R <- as.integer(R)
+  star <- bootstrap_lrt(m0, m1, R)
+  negative <- sum(star < -1e-6, na.rm = TRUE)
+  failed <- sum(is.na(star))
+  if (failed + negative > 0.05 * R) {
+    warning(failed + negative, " of ", R, " bootstrap replicates have no statistic (", failed,
+            " with a failed refit, ", negative, " with the larger model below the smaller one); ",
+            "they count as at least as extreme as the observed statistic, which makes the p-value larger.",
+            call. = FALSE)
+  }
+  outside <- fold_conditions(m0, m1)
+  out$p.value <- bootstrap_pvalue(stat, star)
+  out$null.distribution <- sprintf("parametric bootstrap, %d responses drawn from the null fit", R)
+  out$note <- if (length(outside)) {
+    paste("the asymptotic validity of this bootstrap is not proved for", paste(outside, collapse = ", "))
+  } else {
+    ""
+  }
+  out$p.mixture <- if (length(outside)) NA_real_ else mixture
+  out$bootstrap <- list(R = R, statistic = ifelse(star < -1e-6, star, pmax(star, 0.0)),
+                        failed = failed, negative = negative, seed = used)
+  out
 }
 
 #' @export
@@ -579,6 +698,13 @@ print.lrtest.lagrangereg <- function(x, ...) {
   cat(sprintf("  LRT = %.4f, df = %d, p-value = %s\n", x$statistic, x$df,
               if (is.na(x$p.value)) "NA" else sprintf("%.4g", x$p.value)))
   cat("  Null distribution:", x$null.distribution, "\n")
+  if (!is.null(x$bootstrap)) {
+    cat(sprintf("  Failed refits: %d; larger model below the smaller one: %d (of %d)\n",
+                x$bootstrap$failed, x$bootstrap$negative, x$bootstrap$R))
+    if (!is.na(x$p.mixture)) {
+      cat(sprintf("  Asymptotic p-value, mixture 0.5*chi2(0) + 0.5*chi2(1): %.4g\n", x$p.mixture))
+    }
+  }
   if (nzchar(x$note)) cat("  Note:", x$note, "\n")
   invisible(x)
 }

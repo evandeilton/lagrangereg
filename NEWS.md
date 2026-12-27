@@ -26,6 +26,11 @@
   including `na.exclude`, select the same rows for all of them.
 * Standard S3 methods, `lrtest()`, randomized quantile residuals, `wormplot()`,
   `local.influence()` and `scoring.rules()`.
+* `lrtest(reference = "bootstrap")` gives a p-value for the test of `beta = 0`, GPD
+  against LKD, and for other nonregular pairs of `lkdreg()` fits, by a parametric
+  bootstrap that draws the responses from the null fit. Its asymptotic level is
+  proved for constant submodels, `phi > 1` and `regime = "full"`; the result says
+  which of these conditions a pair of fits does not meet.
 * `predict()` and `scoring.rules()` accept new data, with offsets, factor levels
   and number of trials handled as in the fit.
 * The methods accept the standard arguments of the `lm` and `glm` methods, so that

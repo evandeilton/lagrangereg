@@ -350,3 +350,144 @@ test_that("scores of new data without scorable rows are NA", {
   expect_identical(names(s), names(scoring.rules(g)))
   expect_true(is.na(s$mean.brier))
 })
+
+test_that("lrtest() has a parametric bootstrap for the test of beta = 0", {
+  set.seed(4)
+  y <- lagrangedist::rlkd(150, 3, 4, 0.7)
+  fit <- function(family, ...) quiet(lkdreg(y ~ 1, family = family, regime = "full", ...))
+  m0 <- fit("GPD")
+  m1 <- fit("LKD")
+  state <- .Random.seed
+  t <- lrtest(m0, m1, reference = "bootstrap", R = 19, seed = 1)
+  expect_identical(.Random.seed, state)
+  expect_identical(lrtest(m1, m0, reference = "bootstrap", R = 19, seed = 1), t)
+  star <- t$bootstrap$statistic
+  expect_length(star, 19L)
+  expect_true(all(star >= 0) && any(star > 0.01))
+  expect_gt(t$statistic, 0.01)
+  expect_equal(t$p.value, (1 + sum(star >= t$statistic - 1e-6)) / 20)
+  expect_equal(t$p.mixture, 0.5 * pchisq(t$statistic, 1, lower.tail = FALSE))
+  expect_equal(t$note, "")
+  expect_output(print(t), "19 responses drawn from the null fit.*Failed refits: 0.*mixture")
+
+  # Without a seed the stream of the session is used, as after set.seed()
+  set.seed(1)
+  u <- lrtest(m0, m1, reference = "bootstrap", R = 19)
+  expect_identical(u$bootstrap$statistic, star)
+  expect_false(identical(.Random.seed, state))
+
+  # The default has the same components and no p-value
+  d <- lrtest(m0, m1)
+  expect_identical(names(d), c("null.family", "alt.family", "logLik.null", "logLik.alt", "statistic", "df",
+                               "p.value", "null.distribution", "note"))
+  expect_true(is.na(d$p.value))
+  expect_identical(lrtest(m0, m1, reference = "default"), d)
+  expect_identical(d$statistic, t$statistic)
+})
+
+test_that("bootstrap responses come from the null fit and are fitted with its settings", {
+  set.seed(11)
+  d <- data.frame(x = rnorm(150), e = runif(150, 1, 3), g = gl(3, 50))
+  d$y <- lagrangedist::rzilkd(150, exp(0.5 + 0.3 * d$x) * d$e, 4, 0.7, 0.2)
+  fit <- function(family, ...) {
+    quiet(lkdreg(y ~ x + g + offset(log(e)), ~ x, formula.zi = ~ 1, data = d, family = family, ...))
+  }
+  m0 <- fit("GPD", regime = "full")
+  m1 <- fit("LKD", regime = "full")
+  # The law of the draws is that of the null fit, observation by observation
+  law <- lagrangereg:::count_law(m0)
+  set.seed(1)
+  s <- replicate(4000, lagrangereg:::draw_response(law, NULL))
+  z <- (rowMeans(s) - fitted(m0)) / sqrt(law$var / 4000)
+  expect_lt(max(abs(z)), 5)
+  expect_lt(abs(mean(s == 0) - mean(predict(m0, type = "zero") + (1 - predict(m0, type = "zero")) *
+                                      lagrangedist::dlkd(0, m0$mu, m0$phi, 0))), 0.005)
+  # The statistics are those of the draws of the null law, fitted one by one
+  t <- lrtest(m0, m1, reference = "bootstrap", R = 4, seed = 3)
+  set.seed(3)
+  star <- replicate(4, {
+    d$y <<- lagrangereg:::draw_response(law, NULL)
+    max(0, 2 * (fit("LKD", regime = "full")$logLik - fit("GPD", regime = "full")$logLik))
+  })
+  expect_gt(max(star), 0.1)
+  expect_gt(max(abs(lagrangereg:::count_law(m1)$phi / law$phi - 1)), 0.1)
+  expect_equal(t$bootstrap$statistic, star, tolerance = 1e-7)
+  expect_true(is.na(t$p.mixture))
+  expect_match(t$note, "covariates or offsets, zero inflation")
+  # A refit to the same response is the original fit
+  for (m in list(m0, m1, fit("NB1"), quiet(lkdreg(y ~ x, data = d, family = "Poisson", t.cap = 90)))) {
+    expect_equal(lagrangereg:::refit_loglik(m, m$y), m$logLik, tolerance = 1e-10)
+  }
+})
+
+test_that("bootstrap replicates without a statistic count against the null hypothesis", {
+  expect_equal(lagrangereg:::bootstrap_pvalue(2, c(0, 1, 2, 3)), 3 / 5)
+  expect_equal(lagrangereg:::bootstrap_pvalue(2, c(0, 1, NA, -1e-3)), 3 / 5)
+  expect_equal(lagrangereg:::bootstrap_pvalue(2, c(0, -1e-9)), 1 / 3)
+  expect_equal(lagrangereg:::bootstrap_pvalue(0, c(0, 1, NA)), 1)
+  # Refits that fail: a missing count, and one iteration only
+  set.seed(4)
+  y <- lagrangedist::rlkd(100, 3, 4, 0.7)
+  m0 <- lkdreg(y ~ 1, family = "GPD", regime = "full")
+  m1 <- quiet(lkdreg(y ~ 1, regime = "full"))
+  expect_true(is.na(lagrangereg:::refit_loglik(m0, c(NA, y[-1]))))
+  short <- m1
+  short$control$maxit <- 1L
+  expect_warning(t <- lrtest(m0, short, reference = "bootstrap", R = 5, seed = 1), "have no statistic")
+  expect_gt(t$bootstrap$failed, 0)
+  expect_equal(t$bootstrap$failed, sum(is.na(t$bootstrap$statistic)))
+  expect_gte(t$p.value, (1 + t$bootstrap$failed) / 6)
+})
+
+test_that("the bootstrap of lrtest() checks its input and handles a statistic of zero", {
+  set.seed(1)
+  y <- lagrangedist::rlkd(200, 3, 2, 0)
+  fit <- function(family, regime = "full") quiet(lkdreg(y ~ 1, family = family, regime = regime))
+  m0 <- fit("GPD")
+  m1 <- fit("LKD")
+  t <- lrtest(m0, m1, reference = "bootstrap", R = 3, seed = 1)
+  expect_lt(t$statistic, 1e-6)
+  expect_equal(c(t$p.value, t$p.mixture), c(1, 1))
+  for (R in list(0, -1, 2.5, NA, "9", c(9, 9), Inf)) {
+    expect_error(lrtest(m0, m1, reference = "bootstrap", R = R), "positive whole number")
+  }
+  expect_error(lrtest(m0, m1, reference = "boot.strap"), "should be one of")
+  expect_error(lrtest(fit("Poisson", "auto"), fit("GPD", "auto"), reference = "bootstrap"), "chi-square")
+  stuck <- m0
+  stuck$convergence <- 3L
+  expect_error(quiet(lrtest(stuck, m1, reference = "bootstrap")), "converged")
+  k <- pmin(y, 9)
+  expect_error(lrtest(qpdreg(cbind(k, 9 - k) ~ 1, family = "Binomial"),
+                      qpdreg(cbind(k, 9 - k) ~ 1, family = "BetaBinomial"), reference = "bootstrap"), "lkdreg")
+  # The regime "auto" is outside the theory
+  t <- lrtest(fit("GPD", "auto"), fit("LKD", "auto"), reference = "bootstrap", R = 1, seed = 1)
+  expect_match(t$note, "regimes other than")
+  expect_true(is.na(t$p.mixture))
+  # A Poisson fit has no regime, and a null dispersion at 1 is outside the theory
+  expect_identical(lagrangereg:::fold_conditions(fit("Poisson", "auto"), m0),
+                   "comparisons other than GPD against LKD")
+  set.seed(2)
+  y <- rbinom(200, 10, 0.3)
+  expect_lte(max(fit("GPD")$phi), 1 + 1e-6)
+  expect_identical(lagrangereg:::fold_conditions(fit("GPD"), fit("LKD")), "a null dispersion phi <= 1")
+  expect_length(lagrangereg:::fold_conditions(m0, m1), 0)
+})
+
+test_that("bootstrap responses and refits keep the truncation and the cap of the fit", {
+  set.seed(5)
+  y <- pmin(rpois(100, 4), 7)
+  g <- quiet(lkdreg(y ~ 1, family = "NB1", t.cap = 7))
+  law <- lagrangereg:::count_law(g)
+  expect_true(all(law$truncate))
+  set.seed(6)
+  s <- replicate(200, lagrangereg:::draw_response(law, g$t.cap))
+  expect_identical(max(s), 7L)
+  # Without the cap the same law has counts above it
+  set.seed(6)
+  expect_gt(max(replicate(200, lagrangereg:::draw_response(law, NULL))), 7L)
+  # The refit to the same response is the original fit, which the fit without the cap is not
+  expect_equal(lagrangereg:::refit_loglik(g, y), g$logLik, tolerance = 1e-10)
+  free <- g
+  free["t.cap"] <- list(NULL)
+  expect_gt(abs(lagrangereg:::refit_loglik(free, y) - g$logLik), 1)
+})

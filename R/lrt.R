@@ -144,3 +144,69 @@ lrt_reference <- function(m0, m1, df) {
   if (df > 1L) return(unknown(paste0(note, ", and other parameters are tested at the same time")))
   boundary(note)
 }
+
+# One response drawn from the fitted law of a count model
+draw_response <- function(law, t.cap) {
+  y <- rep(NA_integer_, law$n)
+  for (tr in unique(law$truncate)) {
+    i <- which(law$truncate == tr)
+    y[i] <- lagrangedist::rzilkd(length(i), law$mu[i], law$phi[i], law$beta[i], law$pi[i],
+                                 truncate = tr, t.cap = if (tr) t.cap)
+  }
+  y
+}
+
+# Log-likelihood of a count model fitted to another response with the designs and settings of the
+# fit `m`; NA when the fit fails or does not converge
+refit_loglik <- function(m, y) {
+  # model.frame() would drop these rows
+  if (anyNA(y)) return(NA_real_)
+  env <- list2env(list(y = y, X = m$X, Z = m$Z.phi, V = m$V.zi, off = m$offset), parent = asNamespace("stats"))
+  control <- m$control
+  control$trace <- FALSE
+  control$vcov.type <- "observed"
+  fit <- tryCatch(
+    suppressWarnings(lkdreg(
+      stats::as.formula("y ~ 0 + X + offset(off)", env),
+      formula.phi = if (m$family == "Poisson") ~ 1 else stats::as.formula("~ 0 + Z", env),
+      formula.zi = if (isTRUE(m$zero.inflated)) stats::as.formula("~ 0 + V", env),
+      family = m$family, regime = m$regime, t.cap = m$t.cap, control = control
+    )),
+    error = function(e) NULL
+  )
+  if (is.null(fit) || !is.finite(fit$logLik) || fit$convergence %in% c(1L, 3L)) NA_real_ else fit$logLik
+}
+
+# Likelihood ratio statistics of R responses drawn from the null fit m0, with both models fitted
+# again to each one. The larger model is started from the solutions of its submodels by lkdreg().
+bootstrap_lrt <- function(m0, m1, R) {
+  law <- count_law(m0)
+  vapply(seq_len(R), function(b) {
+    y <- draw_response(law, m0$t.cap)
+    l0 <- refit_loglik(m0, y)
+    if (is.na(l0)) NA_real_ else 2.0 * (refit_loglik(m1, y) - l0)
+  }, 0.0)
+}
+
+# Bootstrap p-value. An unknown value, from a failed refit or from a larger model below the smaller
+# one, counts as at least as extreme as the observed statistic. The tolerance is that of the fits.
+bootstrap_pvalue <- function(stat, star) {
+  extreme <- is.na(star) | star < -1e-6 | star >= stat - 1e-6
+  (1.0 + sum(extreme)) / (length(star) + 1.0)
+}
+
+# Conditions of the asymptotic theory for beta = 0 that a pair of fits does not meet. The regime
+# of a Poisson fit is not looked at, because its law does not depend on it.
+fold_conditions <- function(m0, m1) {
+  same <- function(v) max(v) - min(v) < 1e-12
+  iid <- is_constant(m0$X) && is_constant(m1$X) && is_constant(m0$Z.phi) && is_constant(m1$Z.phi) &&
+    same(m0$offset) && same(m1$offset)
+  zi <- isTRUE(m0$zero.inflated) || isTRUE(m1$zero.inflated)
+  c(if (m0$family != "GPD" || m1$family != "LKD") "comparisons other than GPD against LKD",
+    if (!iid) "covariates or offsets",
+    if (zi) "zero inflation",
+    if (!all(c(m0$regime, m1$regime)[c(m0$family, m1$family) != "Poisson"] == "full")) {
+      "regimes other than \"full\""
+    },
+    if (m0$family == "GPD" && !all(m0$phi > 1.0 + 1e-6)) "a null dispersion phi <= 1")
+}
