@@ -361,5 +361,156 @@ test_that("a constant-mean submodel of the QPD-II that cannot be fitted gives a 
     m <- qpdreg(cbind(y, f) ~ 0 + k1 + k2, data = two_groups(), family = "QPD2", link.s = "identity"),
     "constant mean could not be fitted (no fit)", fixed = TRUE
   )
-  expect_equal(m$logLik, -650.98680745, tolerance = 1e-9)
+  # Maximum on the face of the model itself
+  expect_equal(m$logLik, -650.71238984, tolerance = 1e-9)
+})
+
+# Smallest slack min(p, q) + k * s + j * r, 1 <= j < k <= n, over the observations of a QPD-II fit
+smallest_slack <- function(m) {
+  s <- rep_len(m$s, length(m$y))
+  r <- rep_len(m$r, length(m$y))
+  low <- pmin(m$fitted.prob, 1 - m$fitted.prob)
+  min(low + m$size * s + r, low + m$size * s + (m$size - 1) * r, low + 2 * s + r)
+}
+
+test_that("the links of s with a lower bound reach the maximum on the face with r < 0", {
+  y <- rep(1:8, c(3, 7, 6, 4, 6, 8, 2, 4))
+  d <- data.frame(y = y, f = 8 - y)
+  for (ls in c("softmin", "poly", "log")) {
+    m <- qpdreg(cbind(y, f) ~ 1, data = d, family = "QPD2", link.s = ls)
+    expect_equal(m$logLik, -82.17557645111, tolerance = 1e-6 / 82, info = ls)
+    expect_identical(m$convergence, 4L, info = ls)
+    expect_lt(m$r[1], -13)
+    expect_gt(smallest_slack(m), 0)
+    law <- lagrangedist::dqpd2(m$y, m$size, m$fitted.prob, m$s, m$r, log = TRUE)
+    expect_equal(sum(law), m$logLik, tolerance = 1e-11, info = ls)
+  }
+})
+
+test_that("the face with r < 0 is reached with unequal sizes", {
+  # In the first sample only the observations of size 8 lack the count 0
+  d1 <- data.frame(y = c(0, 1, 7, 1, 2, 4, 5, 6, 7), size = rep(7:8, c(3, 6)),
+                   w = c(10, 1, 9, 1, 2, 7, 3, 4, 3))
+  d1 <- d1[rep(seq_len(nrow(d1)), d1$w), ]
+  for (ls in c("softmin", "poly")) {
+    m <- qpdreg(cbind(y, size - y) ~ 1, data = d1, family = "QPD2", link.s = ls)
+    expect_equal(m$logLik, -56.941378, tolerance = 1e-7, info = ls)
+    expect_lt(m$r[1], -20)
+    expect_gt(smallest_slack(m), 0)
+  }
+  d2 <- data.frame(y = c(0:7, 1:7), size = rep(7:8, c(8, 7)),
+                   w = c(1, 2, 1, 4, 5, 2, 2, 3, 2, 7, 3, 2, 2, 2, 2))
+  d2 <- d2[rep(seq_len(nrow(d2)), d2$w), ]
+  m <- qpdreg(cbind(y, size - y) ~ 1, data = d2, family = "QPD2", link.s = "log")
+  expect_equal(m$logLik, -80.4846208, tolerance = 1e-7)
+  expect_lt(m$r[1], 0)
+  expect_gt(smallest_slack(m), 0)
+  # An interior maximum of the same sample
+  m <- qpdreg(cbind(y, size - y) ~ 1, data = d2, family = "QPD2", link.s = "softmin")
+  expect_equal(m$logLik, -82.00852815, tolerance = 1e-9)
+  expect_identical(m$convergence, 0L)
+})
+
+test_that("terms in the mean or in s do not lower the maximum on the face", {
+  y <- rep(1:8, c(3, 7, 6, 4, 6, 8, 2, 4))
+  d <- data.frame(y = y, f = 8L - y, g = gl(2, 1, length(y)))
+  for (ls in c("softmin", "poly", "log")) {
+    m0 <- qpdreg(cbind(y, f) ~ 1, data = d, family = "QPD2", link.s = ls)
+    m1 <- qpdreg(cbind(y, f) ~ g, data = d, family = "QPD2", link.s = ls)
+    m2 <- qpdreg(cbind(y, f) ~ 1, ~ g, data = d, family = "QPD2", link.s = ls)
+    expect_gt(m0$logLik, -82.1755774)
+    expect_gte(m1$logLik, m0$logLik - 1e-7)
+    expect_gte(m2$logLik, m0$logLik - 1e-7)
+  }
+})
+
+test_that("an interior maximum with r < 0 is reached by all the links of s", {
+  # Both counts 0 and 10 are present; the solution with r = 0 has -445.96063
+  y <- rep(0:10, c(1, 12, 17, 29, 28, 32, 28, 19, 18, 12, 4))
+  for (ls in c("softmin", "poly", "log", "identity")) {
+    m <- qpdreg(cbind(y, 10 - y) ~ 1, family = "QPD2", link.s = ls)
+    expect_equal(m$logLik, -444.624952268, tolerance = 1e-9, info = ls)
+    expect_identical(m$convergence, 0L, info = ls)
+    expect_equal(abs(unname(m$r[1])), 2.144278, tolerance = 1e-5, info = ls)
+  }
+})
+
+test_that("a maximum on the face with a large size is verified", {
+  y <- rep(c(40:42, 46:59), c(1, 1, 3, 3, 3, 3, 2, 2, 3, 3, 1, 5, 3, 3, 1, 1, 2))
+  for (ls in c("softmin", "poly", "log", "identity")) {
+    expect_silent(m <- qpdreg(cbind(y, 100 - y) ~ 1, family = "QPD2", link.s = ls))
+    expect_equal(m$logLik, -121.24469055, tolerance = 1e-9, info = ls)
+    expect_identical(m$convergence, 4L, info = ls)
+  }
+})
+
+test_that("face_solution() verifies a point only when the first-order conditions hold", {
+  # -((a - 1)^2 + b^2) on a + b^2 <= 0, with its maximum at (0, 0), and with the wall on the other side
+  run <- function(par, maxit) {
+    list(valid = TRUE, par = par, ll = -(par[1] - 1)^2 - par[2]^2, grad = c(-2 * (par[1] - 1), -2 * par[2]),
+         hess = diag(-2, 2), fisher = matrix(0, 0, 0), cond.hess = 1)
+  }
+  wall <- function(side) function(par) {
+    list(slack = -side * (par[1] + par[2]^2), J = -side * cbind(1, 2 * par[2]), size = 1)
+  }
+  start <- function(par) c(run(par), list(convergence = 3L, affected = c(0L, 0L)))
+  f <- face_solution(start(c(0, 0)), run, wall(1))
+  expect_identical(f$convergence, 4L)
+  f <- face_solution(start(c(-0.04, 0.2)), run, wall(1))
+  expect_identical(f$convergence, 4L)
+  expect_equal(f$par, c(0, 0), tolerance = 1e-4)
+  expect_identical(face_solution(start(c(0, 0)), run, wall(-1))$convergence, 3L)
+  expect_identical(face_solution(start(c(-1, 0)), run, wall(1))$convergence, 3L)
+})
+
+test_that("the gradients of the walls of the QPD-II match numerical derivatives", {
+  skip_if_not_installed("numDeriv")
+  X <- cbind(1, c(-0.5, 0.3, 1))
+  Z <- cbind(1, c(0.2, -1, 0.4))
+  for (ls in c("softmin", "poly", "log", "identity")) for (lr in c("identity", "log")) {
+    walls <- function(par) qpd2_walls(par, X, Z, c(2, 5, 9), c(0, 0.1, -0.2), "probit", ls, lr, 5)
+    par <- c(0.1, -0.2, 0.4, 0.3, -0.7)
+    expect_equal(walls(par)$J, numDeriv::jacobian(function(v) walls(v)$slack, par), tolerance = 1e-8)
+  }
+})
+
+test_that("the constant-mean solution is a start with sizes of at most two", {
+  y <- c(1, 2, 1, 0, 2, 0, 2, 0, 0, 0, 1, 2, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2, 1)
+  x <- c(-1, -1.2, -1.1, 0.17, -0.92, -0.26, 1.9, -0.41, -0.1, -0.028, 0.75, -0.21, -0.83, 1.4, 1.3, 0.1,
+         -0.11, -1.3, 1.2, 1.1, -0.54, 1.2, -0.00046, -0.016, 0.89)
+  z <- c(1.1, 1.4, 1.7, 1.4, 0.77, 0.58, 1.1, 1, 1.1, 1.3, 1.6, 0.79, 1.6, 0.4, 0.41, 1.4, 0.77, 0.78, 0.93,
+         0.44, 0.52, 0.31, 1.2, 1.3, 1.2)
+  # The log-likelihood increases with the slope of z, so the fits end with a warning
+  m0 <- suppressWarnings(qpdreg(cbind(y, 2 - y) ~ 1, ~ z, family = "QPD2", link.s = "log"))
+  m1 <- suppressWarnings(qpdreg(cbind(y, 2 - y) ~ x, ~ z, family = "QPD2", link.s = "log"))
+  expect_gte(m1$logLik, m0$logLik - 1e-8)
+})
+
+test_that("both links of r reach the maximum at p = 1/2 where two faces meet", {
+  y <- rep(0:12, c(0, 2, 8, 10, 15, 20, 9, 12, 5, 13, 4, 2, 0))
+  d <- data.frame(y = y, f = 12 - y)
+  for (lr in c("identity", "log")) {
+    m <- suppressWarnings(qpdreg(cbind(y, f) ~ 1, data = d, family = "QPD2", link.s = "identity", link.r = lr))
+    expect_gte(m$logLik, -228.23956392 - 1e-6)
+    expect_gt(m$r[1], 0.9)
+    expect_gt(smallest_slack(m), 0)
+  }
+})
+
+test_that("a QPD-II maximum on a face has no standard errors, whatever the coding of a factor", {
+  set.seed(3)
+  n_obs <- 60L
+  size <- 8L
+  d <- data.frame(y = lagrangedist::rqpd2(n_obs, rep(size, n_obs), rep(0.5, n_obs), 0.05, 0.1),
+                  g = rep(0:1, each = n_obs / 2L))
+  d$f <- size - d$y
+  d$h <- 1 - d$g
+  fit_g <- suppressWarnings(qpdreg(cbind(y, f) ~ g, ~ g, data = d, family = "QPD2", link = "probit", link.s = "log"))
+  fit_h <- suppressWarnings(qpdreg(cbind(y, f) ~ h, ~ h, data = d, family = "QPD2", link = "probit", link.s = "log"))
+  expect_identical(fit_g$convergence, 4L)
+  expect_identical(fit_h$convergence, 4L)
+  expect_equal(as.numeric(logLik(fit_g)), as.numeric(logLik(fit_h)), tolerance = 1e-6)
+  # Every parameter is undefined on a face
+  expect_true(all(is.na(diag(suppressWarnings(vcov(fit_g))))))
+  expect_true(all(is.na(diag(suppressWarnings(vcov(fit_h))))))
 })

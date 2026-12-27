@@ -201,20 +201,38 @@ these submodels fitted with the same data, links and settings: Quasi-Binomial II
 (\eqn{r = 0}{r = 0}) and Beta-Binomial (\eqn{s = 0}{s = 0}) within QPD-II, a
 constant dispersion submodel within \code{formula.s} (when it contains the
 constant), and Binomial within all families. This does not imply that the
-global maximum is found. With \code{link.s = "identity"} and a constant in
-\code{formula.s}, the QPD-II is also started next to the faces of the admissible
-region, where a sample without one of the counts 0 and \code{size} can have its
-maximum (code 4) far from the Quasi-Binomial II fit. For some samples the
-log-likelihood increases along a face without attaining a maximum. The fit
-then ends with a very large \eqn{r}{r} and code 6 or 4, or, with
-\code{link.r = "log"}, usually at a smaller \eqn{r}{r} with code 1 and its warning.
-The reported log-likelihood is then slightly below the supremum, by more with
-\code{link.r = "log"}. With terms in \code{formula} the model with a constant mean is
-solved first and its solution is one of the starts, so the fit is not below
+global maximum is found.
+
+For some samples without one of the counts 0 and \code{size}, the QPD-II has its
+maximum on a face of the admissible region (code 4), far from the
+Quasi-Binomial II fit. When \code{formula.s} contains the constant, the search also
+starts from the best points found next to the faces and, with the links
+\code{"softmin"}, \code{"poly"} and \code{"log"} and \code{link.r = "identity"}, from the best
+points with \eqn{r < 0}{r < 0} inside the region.
+
+With \code{link.s = "identity"} the maximum is reported with \eqn{r > 0}{r > 0} and
+\eqn{m + n s + r}{m + n s + r} at zero. The links \code{"softmin"}, \code{"poly"} and
+\code{"log"} have \eqn{s > -m/n}{s > -m/n}, so there is no bound for
+\eqn{r > 0}{r > 0}: with \code{link.r = "identity"} the maximum has
+\eqn{r < 0}{r < 0} and \eqn{m + n s + (n - 1) r}{m + n s + (n - 1) r} at zero for
+at least one row. It is reported with this sign, because the parameters
+\eqn{(s + r, -r)}{(s + r, -r)} of the same distribution are in general not a
+member of the model. With \code{link.r = "log"} these three links do not reach the
+faces, and their fit can be below that with \code{link.r = "identity"}. With
+\code{link.s = "identity"} and \code{link.r = "log"}, the solution with
+\code{link.r = "identity"} is one of the starts.
+
+For other samples the log-likelihood increases along a face without attaining
+a maximum. The fit then ends with a very large \eqn{|r|}{|r|} and code 6 or 4,
+or with code 1 or 3 and its warning, and the reported log-likelihood is
+slightly below the supremum. Code 3 is also used for a point on a face where
+the first-order conditions of a maximum do not hold up to the tolerance.
+
+When \code{formula} and \code{formula.s} both contain the constant, and the link of
+\eqn{s}{s} or of \eqn{r}{r} is the identity, the QPD-II with a constant mean
+is solved first and its solution is one of the starts, so the fit is not below
 that of its constant-mean submodel; a warning is given when that submodel
-cannot be fitted. The other links of \eqn{s}{s} have no such starts, and a
-maximum of this kind, which they reach with a negative \eqn{r}{r}, can be
-missed.
+cannot be fitted.
 }
 
 \subsection{Data}{

@@ -36,7 +36,13 @@
 #'   \item{4}{Maximum on a wall of the parameter domain:
 #'     \eqn{\phi (1 - \beta) = 1}{phi (1 - beta) = 1} in [lkdreg()] with
 #'     `regime = "full"`, or a face of the admissible polytope of
-#'     \eqn{(p, s, r)} in [qpdreg()] with identity dispersion links.}
+#'     \eqn{(p, s, r)} in [qpdreg()] with an identity link for \eqn{s} or
+#'     \eqn{r}. The first-order conditions hold: the score is a combination of the
+#'     normals of the active faces with nonnegative multipliers. A fit of [qpdreg()]
+#'     that reaches a face after the main search also satisfies the second-order
+#'     condition: the log-likelihood does not increase along the active faces. A solution with a very
+#'     large \eqn{|r|} can have this code and be slightly below a supremum that
+#'     the log-likelihood approaches as \eqn{|r|} grows without bound.}
 #'   \item{5}{Maximum at a support change of the truncated model, where the
 #'     log-likelihood is not differentiable. The one-sided scores satisfy the
 #'     conditions for a local maximum. The estimates are not asymptotically normal
@@ -48,9 +54,9 @@
 #'     in \eqn{r} at fixed \eqn{s + r/2}{s + r/2}, so the covariance of the other
 #'     coefficients is the one of the model with \eqn{r = 0}. The code does not
 #'     imply \eqn{r = 0}: when the log-likelihood increases along a face of the
-#'     admissible region as \eqn{r} grows without bound, a QPD-II fit with identity
-#'     links ends with a very large \eqn{r} and this code or code 4, and its value
-#'     is slightly below the supremum.}
+#'     admissible region as \eqn{|r|} grows without bound, a QPD-II fit with an
+#'     identity link for \eqn{r} can end with a very large \eqn{|r|} and this code
+#'     or code 4, and its value is slightly below the supremum.}
 #'   \item{7}{Supremum approached as a parameter runs to its limit, for example
 #'     `eta.beta` to \eqn{-\infty}{-Inf} when \eqn{\beta = 0}{beta = 0}, or a
 #'     zero-inflation intercept to \eqn{-\infty}{-Inf} when there is no

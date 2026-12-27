@@ -77,6 +77,107 @@ wall_solution <- function(e, wall) {
   e
 }
 
+# Slacks c = w + k * s + j * r of the QPD-II, for w = p and q, at the vertices (k, j) of the domain, and their
+# gradients J in the parameters. Unlike min(p, q), both forms are smooth at p = 1/2.
+qpd2_walls <- function(par, X, Z, size, offset, link, link.s, link.r, tau) {
+  b <- seq_len(ncol(X))
+  g <- ncol(X) + seq_len(ncol(Z))
+  use <- size >= 2L
+  X <- X[use, , drop = FALSE]
+  Z <- Z[use, , drop = FALSE]
+  n <- size[use]
+  eta <- as.vector(X %*% par[b]) + offset[use]
+  pr <- mean_prob(eta, link)
+  zeta <- as.vector(Z %*% par[g])
+  scale <- if (link.s %in% c("softmin", "poly")) softmin_scale(pr$p, pr$q, n, link.s, tau) else 0.0
+  s <- dispersion_s(zeta, pr$p, pr$q, n, link.s, tau)
+  dp <- binomial(link)$mu.eta(eta)
+  # Derivatives of s in p and in its predictor
+  ds_p <- switch(link.s,
+    softmin = ((scale * n / pr$p)^(tau + 1.0) - (scale * n / pr$q)^(tau + 1.0)) / n * expm1(zeta),
+    poly = (pr$q - pr$p) / n * expm1(zeta),
+    0.0
+  )
+  ds <- if (link.s == "identity") 1.0 else scale * exp(zeta) + if (link.s == "log") s else 0.0
+  r <- par[max(g) + 1L]
+  dr <- 1.0
+  if (link.r == "log") dr <- r <- exp(r)
+  slack <- J <- NULL
+  for (v in list(list(n, 1.0), list(n, n - 1.0), list(2.0, 1.0))) for (sgn in c(1.0, -1.0)) {
+    slack <- c(slack, (if (sgn > 0) pr$p else pr$q) + v[[1L]] * s + v[[2L]] * r)
+    J <- rbind(J, cbind((sgn + v[[1L]] * ds_p) * dp * X, v[[1L]] * ds * Z, v[[2L]] * dr))
+  }
+  list(slack = slack, J = unname(J), size = 1.0 + n * abs(s) + n * abs(r))
+}
+
+# Optimality of a QPD-II fit without a verified maximum as a point where walls c >= 0 of the domain are met: at a
+# maximum score = -t(J) mult with mult >= 0, and the Hessian of the Lagrangian is not positive along the walls.
+# walls(par): the slacks c and their gradients J.
+# Newton steps for these equations, which keep c at its values, come first where they are needed.
+face_solution <- function(fit, run, walls) {
+  p <- length(fit$par)
+  check <- function(e) {
+    w <- walls(as.vector(e$par))
+    on <- which(w$slack < 1e-7 * w$size)
+    on <- on[!duplicated(signif(w$J[on, , drop = FALSE], 10L))]
+    unit <- sqrt(pmax(abs(diag(e$hess)), 1e-6))
+    g <- as.vector(e$grad) / unit
+    mult <- numeric(0)
+    while (length(on)) {
+      # Least squares on the walls with positive multipliers
+      mult <- qr.coef(qr(t(w$J[on, , drop = FALSE]) / unit), -g)
+      mult[is.na(mult)] <- 0.0
+      if (all(mult > 0.0)) break
+      on <- on[-which.min(mult)]
+    }
+    if (!length(on)) return(NULL)
+    J <- w$J[on, , drop = FALSE]
+    # The gain across the walls is at most sum(mult * c) to first order
+    list(J = J, on = on, mult = mult, rest = max(abs(g + as.vector(crossprod(J, mult)) / unit)),
+         slack = w$slack[on], gain = sum(mult * w$slack[on]))
+  }
+  back <- walls(as.vector(fit$par))$slack
+  e <- fit
+  for (i in 0:10) {
+    k <- if (all(is.finite(e$grad), is.finite(e$hess))) check(e)
+    if (is.null(k)) return(fit)
+    # Hessian of the Lagrangian, with the curvature of the walls by central differences
+    par <- as.vector(e$par)
+    H <- e$hess + vapply(seq_len(p), function(j) {
+      h <- replace(numeric(p), j, 1e-5 * max(1.0, abs(par[j])))
+      d <- walls(par + h)$J[k$on, , drop = FALSE] - walls(par - h)$J[k$on, , drop = FALSE]
+      as.vector(crossprod(d, k$mult)) / (2.0 * h[j])
+    }, numeric(p))
+    if (k$rest < 1e-4 && abs(k$gain) < 1e-6) {
+      # Along the walls the log-likelihood must not increase to second order
+      unit <- sqrt(pmax(abs(diag(H)), 1e-6))
+      Q <- qr(t(k$J) / unit)
+      N <- qr.Q(Q, complete = TRUE)[, -seq_len(Q$rank), drop = FALSE]
+      A <- crossprod(N, (H / outer(unit, unit)) %*% N)
+      if (ncol(N) && max(eigen((A + t(A)) / 2, symmetric = TRUE, only.values = TRUE)$values) > 1e-6) return(fit)
+      e$convergence <- 4L
+      # No parameter has a standard error on a face, as in the engine
+      e$affected <- rep(1L, p)
+      # Large curvature across the walls
+      e$hess.wall <- H - 1e6 * max(1.0, abs(diag(H))) * crossprod(k$J / sqrt(rowSums(k$J^2)))
+      return(e)
+    }
+    a <- length(k$on)
+    K <- rbind(cbind(H, t(k$J)), cbind(k$J, matrix(0.0, a, a)))
+    step <- tryCatch(solve(K, c(-e$grad, back[k$on] - k$slack), tol = 1e-30), error = function(e) NULL)
+    if (is.null(step) || !all(is.finite(step))) return(fit)
+    f <- NULL
+    for (h in 2^-(0:8)) {
+      f <- move_fit(e, par + h * step[seq_len(p)], run)
+      if (isTRUE(f$valid) && f$ll >= fit$ll - 1e-9) break
+      f <- NULL
+    }
+    if (is.null(f)) return(fit)
+    e <- f
+  }
+  fit
+}
+
 # Largest value among the fits with a verified maximum, codes 0 and 5
 verified <- function(fits) {
   ok <- vapply(fits, function(f) f$convergence %in% c(0L, 5L), NA)
@@ -164,6 +265,41 @@ best_fit <- function(starts, nested, run, screen = 0L, quick = FALSE, onward = N
     }
   }
   best
+}
+
+# Fit f moved to the parameters `par`, with the values and derivatives there. Code 4 becomes
+# code 3: the new point is not a verified maximum on a wall.
+move_fit <- function(f, par, run) {
+  e <- run(par, maxit = 0L)
+  f$valid <- e$valid
+  for (part in c("par", "ll", "grad", "hess", "fisher", "cond.hess")) f[[part]] <- e[[part]]
+  if (f$convergence == 4L) f$convergence <- 3L
+  f
+}
+
+# Best of a fit and the solution reached from `start`, which can lie on a curved wall of the domain. A run can stop
+# short of a maximum there and is repeated from its end while it gains. inside: correction of an end point.
+improve_fit <- function(fit, start, run, inside = identity) {
+  at <- run(start, maxit = 0L)
+  if (!isTRUE(at$valid)) return(fit)
+  f <- run(start)
+  for (i in 1:4) {
+    # The repeats recover small differences only: they do not reach a fit that is more than 1 above
+    if (!isTRUE(f$valid) || !f$convergence %in% c(1L, 3L, 4L) || f$ll < fit$ll - 1.0) break
+    g <- run(as.vector(f$par))
+    if (!isTRUE(g$valid) || g$ll < f$ll + 1e-7) break
+    f <- g
+  }
+  # The run verifies its start up to 1e-6, and the better of the two points is kept
+  if (isTRUE(f$valid) && f$ll < at$ll && f$ll > at$ll - 1e-6) f <- move_fit(f, as.vector(at$par), run)
+  if (isTRUE(f$valid)) f <- inside(f)
+  if (isTRUE(f$valid) && f$ll > fit$ll + 1e-8) fit <- f
+  # Where walls meet, a run can end below its start: that point is better, with its optimality not verified
+  if (at$ll > fit$ll + 1e-8) {
+    fit <- at
+    fit$convergence <- 3L
+  }
+  fit
 }
 
 # Starts around a fit of the truncated law, where support changes separate local maxima:
