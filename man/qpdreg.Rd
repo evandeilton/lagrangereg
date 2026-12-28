@@ -168,6 +168,10 @@ the case \eqn{\tau = 1}{tau = 1} of \code{"softmin"}.}
 conditions above.}
 \item{\code{"log"}}{\eqn{s_i = e^{\zeta_i} > 0}{s_i = exp(zeta_i) > 0}.}
 }
+\code{formula.s} needs no constant. Without one, as in \code{~ 0 + z}, \eqn{\zeta_i = 0}{zeta_i = 0}
+where all its covariates are 0, which fixes \eqn{s_i = 0}{s_i = 0} there, or
+\eqn{s_i = 1}{s_i = 1} with \code{link.s = "log"}.
+
 In QPD-II the parameter \eqn{r}{r} is constant, \eqn{r = \eta_r}{r = eta_r}
 with \code{link.r = "identity"} and \eqn{r = e^{\eta_r}}{r = exp(eta_r)} with
 \code{link.r = "log"}. Beta-binomial always uses the log link for \eqn{r}{r}, so

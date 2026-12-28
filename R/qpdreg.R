@@ -63,6 +63,10 @@
 #'     conditions above.}
 #'   \item{`"log"`}{\eqn{s_i = e^{\zeta_i} > 0}{s_i = exp(zeta_i) > 0}.}
 #' }
+#' `formula.s` needs no constant. Without one, as in `~ 0 + z`, \eqn{\zeta_i = 0}{zeta_i = 0}
+#' where all its covariates are 0, which fixes \eqn{s_i = 0}{s_i = 0} there, or
+#' \eqn{s_i = 1}{s_i = 1} with `link.s = "log"`.
+#'
 #' In QPD-II the parameter \eqn{r}{r} is constant, \eqn{r = \eta_r}{r = eta_r}
 #' with `link.r = "identity"` and \eqn{r = e^{\eta_r}}{r = exp(eta_r)} with
 #' `link.r = "log"`. Beta-binomial always uses the log link for \eqn{r}{r}, so
@@ -381,6 +385,8 @@ qpdreg <- function(formula,
       }
     }
     s_zero <- if (link.s == "log") -30.0 else 0.0
+    # Coefficients of s with the predictor closest to e, for a log link without a constant in s
+    closest <- function(e) unname(qr.coef(qr(Z_s), rep(e, m)))
     r_of <- function(v) if (link.r == "log") log(v) else v
     p_low <- min((pmin(p0, 1 - p0) / size)[has_trials])
     # Moment value of the dispersion predictor from the ratio phi_eb
@@ -617,9 +623,10 @@ qpdreg <- function(formula,
           nested <- c(nested, list(c(q, s_zero * up)))
         }
         alt <- switch(link.s, identity = c(-0.5 * p_low, 0.02), log = c(-6.0, -3.0), c(-2.0, 0.8))
-        starts <- c(nested[z], lapply(c(s_mom, alt), function(e) {
-          c(q, if (is.null(up)) rep(0.0, k) else e * up)
+        starts <- c(if (z) nested, lapply(c(s_mom, alt), function(e) {
+          c(q, if (!is.null(up)) e * up else if (link.s == "log") closest(e) else rep(0.0, k))
         }))
+        if (link.s == "log" && is.null(up)) starts <- c(starts, list(c(q, rep(0.0, k))))
         if (z && !is.null(const_s)) starts <- c(starts, slope_starts(nested[[1L]]))
       } else {
         w <- solve_model("QBD2", z)
@@ -647,6 +654,15 @@ qpdreg <- function(formula,
           starts <- c(starts, list(c(v, r_of(e))))
         }
         starts <- c(starts, face_starts(w, z, engine(fam, z)))
+        if (is.null(up) && link.s == "log") {
+          for (d in list(w[px + seq_len(k)], closest(-4.0), rep(0.0, k))) {
+            starts <- c(starts, list(c(bb[b], d, r_of(exp(bb[px + 1L])))))
+            if (link.r == "log") next
+            # Laws with r < 0, between r = 0 and the bound min(p, q) + size * s + (size - 1) * r > 0
+            top <- min(((pmin(p0, 1 - p0) + size * exp(as.vector(Z_s %*% d))) / (size - 1))[size >= 2L])
+            if (is.finite(top)) for (f in c(0.5, 0.9, 0.99)) starts <- c(starts, list(c(bb[b], d, -f * top)))
+          }
+        }
         if (!is.null(up)) {
           near <- switch(link.s, identity = 1e-3, log = -4.0, 0.05)
           for (e in c(near, if (link.s != "log") -near)) {

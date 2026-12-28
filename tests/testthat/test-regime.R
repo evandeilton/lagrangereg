@@ -168,7 +168,7 @@ test_that("methods accept the standard arguments of their generics", {
   # Requests for results that are not available
   expect_error(predict(f, se.fit = TRUE), "not available")
   expect_error(predict(f, interval = "confidence"), "not available")
-  expect_error(predict(f, newdata = rbind(d, NA), na.action = na.omit), "not available")
+  expect_identical(predict(f, newdata = rbind(d, NA), na.action = na.omit), predict(f, newdata = d))
   expect_error(summary(f, correlation = TRUE), "not available")
   expect_error(logLik(f, REML = TRUE), "not available")
   # Names close to an argument of the method
@@ -305,7 +305,49 @@ test_that("na.action in predict() concerns the predictors only", {
   n$y[2] <- NA
   expect_equal(predict(f, newdata = n, na.action = na.omit), predict(f, newdata = d))
   n$x[3] <- NA
-  expect_error(predict(f, newdata = n, na.action = na.omit))
+  expect_equal(predict(f, newdata = n, na.action = na.omit), predict(f, newdata = d)[-3])
+  expect_error(predict(f, newdata = n, na.action = na.fail), "missing values")
+  expect_equal(predict(f, newdata = n, na.action = na.exclude), replace(predict(f, newdata = d), 3, NA))
+})
+
+test_that("na.action in predict() applies to the NaN of a transformation", {
+  set.seed(3)
+  d <- data.frame(x = runif(60, -4, 3), z = rnorm(60))
+  d$y <- rpois(60, exp(0.2 * d$x))
+  f <- lkdreg(y ~ log(x + 5), ~ z, data = d, family = "GPD")
+  new <- d[1:5, ]
+  new$x[2] <- -9
+  full <- predict(f, newdata = d[1:5, ])
+  expect_equal(suppressWarnings(predict(f, newdata = new, na.action = na.omit)), full[-2])
+  expect_error(suppressWarnings(predict(f, newdata = new, na.action = na.fail)), "missing values")
+  expect_equal(suppressWarnings(predict(f, newdata = new, na.action = na.exclude)), replace(full, 2, NaN))
+  # The variables of a submodel that `type` does not use may be absent
+  expect_equal(predict(f, newdata = d[1:5, "z", drop = FALSE], type = "dispersion", na.action = na.omit),
+               predict(f, newdata = d[1:5, ], type = "dispersion"))
+})
+
+test_that("na.action in predict() applies to a missing number of trials", {
+  set.seed(5)
+  d <- data.frame(x = rnorm(60), n = sample(4:9, 60, replace = TRUE))
+  d$y <- rbinom(60, d$n, plogis(0.3 * d$x))
+  f <- qpdreg(cbind(y, n - y) ~ x, data = d)
+  new <- d[1:6, ]
+  new$n[2] <- NA
+  for (type in c("response", "dispersion")) {
+    full <- predict(f, newdata = d[1:6, ], type = type)
+    expect_equal(predict(f, newdata = new, type = type, na.action = na.omit), full[-2])
+    expect_error(predict(f, newdata = new, type = type, na.action = na.fail), "missing values")
+    for (keep in list(na.pass, na.exclude)) {
+      expect_equal(predict(f, newdata = new, type = type, na.action = keep), replace(full, 2, NA))
+    }
+    # Together with a missing covariate, and with the trials in `size`
+    both <- replace(new, "x", replace(new$x, 5, NA))
+    expect_equal(predict(f, newdata = both, type = type, na.action = na.omit), full[-c(2, 5)])
+    expect_equal(predict(f, newdata = d["x"][1:6, , drop = FALSE], size = new$n, type = type, na.action = na.omit),
+                 full[-2])
+  }
+  # The probability does not depend on the number of trials
+  expect_equal(predict(f, newdata = new, type = "prob", na.action = na.omit), predict(f, newdata = d[1:6, ], type = "prob"))
 })
 
 test_that("the search continues from a kink for large totals", {

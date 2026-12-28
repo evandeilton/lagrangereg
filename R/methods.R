@@ -25,10 +25,10 @@
 #'   session.
 #' @param ... Further arguments; passed to [stats::printCoefmat()] by the print
 #'   method of the summary. The other methods accept the standard arguments of
-#'   the methods for `lm` and `glm` objects, such as `complete` or `na.action`,
-#'   and ignore names that they do not know. A name close to one of the
-#'   arguments of the method, such as `nwdata` for `newdata`, is an error, and
-#'   so is a request for a result that is not available: `se.fit = TRUE` or
+#'   the methods for `lm` and `glm` objects, such as `complete` or, for new data
+#'   in `predict()`, `na.action`, and ignore names that they do not know. A name
+#'   close to one of the arguments of the method, such as `nwdata` for `newdata`,
+#'   is an error, and so is a request for a result that is not available: `se.fit = TRUE` or
 #'   `interval` in `predict()`, `correlation = TRUE`, `dispersion` or `vcov` in
 #'   `summary()`, and `REML = TRUE` in `logLik()`. `vcov()` and `summary()`
 #'   accept `vcov.type`, with the values of `type` in `vcov()`.
@@ -92,8 +92,13 @@
 #'   \item Each submodel is evaluated with its own formula and with the factor
 #'     levels, contrasts and data-dependent bases of the fit, so `newdata` needs
 #'     only the variables of the submodels that `type` uses. A factor may have
-#'     only some of the levels, in any order; a new level is an error. Rows with
-#'     missing values give `NA`.
+#'     only some of the levels, in any order; a new level is an error.
+#'   \item With `na.action = na.omit`, `predict()` leaves out the rows with a missing
+#'     value in the model frame of any submodel, which includes the `NaN` of a
+#'     transformation such as `log(x)`, or, where `type` depends on it, a missing
+#'     number of trials. With `na.action = na.fail` such rows are an error. With
+#'     `na.pass` or `na.exclude`, as by default, they are kept, with `NA` where the
+#'     value depends on what is missing.
 #'   \item [stats::offset()] terms of the formula are evaluated in `newdata`. The
 #'     values given to the argument `offset` of the fit are not known for new
 #'     rows: supply them in `offset`, otherwise the types that depend on the mean
@@ -334,19 +339,20 @@ predict.lagrangereg <- function(object, newdata = NULL,
   dots <- list(...)
   if (isTRUE(dots$se.fit)) not_available("Standard errors of predictions (`se.fit = TRUE`) are")
   if (!is.null(dots$interval) && !identical(dots$interval, "none")) not_available("Prediction intervals are")
-  if (!is.null(newdata) && !is.null(dots$na.action) && missing_predictors(object, newdata)) {
-    # Rows with missing values give NA, as with na.pass
-    f <- match.fun(dots$na.action)
-    if (!identical(f, stats::na.pass) && !identical(f, stats::na.exclude)) {
-      not_available("For missing values in `newdata`, an `na.action` other than na.pass or na.exclude is")
-    }
-  }
+  if (!is.null(newdata)) check_newdata(newdata)
   type <- match.arg(type)
   if (is.null(newdata) && !(is.null(offset) && is.null(size))) {
     stop("`offset` and `size` apply to `newdata` only.", call. = FALSE)
   }
-  # With na.exclude, the values of the fitted rows are padded with NA for the removed rows
-  pad <- function(v) if (is.null(newdata)) stats::napredict(object$na.action, v) else v
+  # With na.exclude, the values of the fitted rows are padded with NA for the removed rows. For new data
+  # `na.action` applies to the rows with missing predictors or, where the value depends on it, number of trials
+  pad <- function(v, size = NULL) {
+    if (is.null(newdata)) return(stats::napredict(object$na.action, v))
+    if (is.null(dots$na.action)) return(v)
+    absent <- missing_predictors(object, newdata)
+    if (!is.null(size)) absent <- absent | is.na(size)
+    v[kept_rows(absent, dots$na.action)]
+  }
   bounded <- object$model.type == "bounded"
   if (type == "prob" && !bounded) {
     stop("type = \"prob\" is available for qpdreg() models only.", call. = FALSE)
@@ -366,11 +372,12 @@ predict.lagrangereg <- function(object, newdata = NULL,
   }
   scaled <- object$family %in% c("QBD2", "QPD2") && object$link.s %in% c("softmin", "poly")
   law <- bounded_law(object, newdata, offset, size, mean = type != "shape" && (type != "dispersion" || scaled))
-  if (type %in% c("response", "mean", "mu", "nominal") || (type == "dispersion" && scaled)) need_size(law)
+  by_size <- type %in% c("response", "mean", "mu", "nominal") || (type == "dispersion" && scaled)
+  if (by_size) need_size(law)
   pad(switch(type,
     response = , mean = , mu = , nominal = law$size * law$p,
     prob = law$p, dispersion = law$s, shape = law$r, link = law$eta
-  ))
+  ), if (by_size) law$size)
 }
 
 #' @rdname lagrangereg-methods

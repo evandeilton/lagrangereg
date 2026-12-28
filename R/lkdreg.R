@@ -73,6 +73,15 @@
 #' covariates in `formula.phi` is not nested in an LKD model, whose shape is
 #' constant.
 #'
+#' A submodel needs no constant. Without one, as in `formula.phi = ~ 0 + z`, its predictor
+#' is 0 where all its covariates are 0, which fixes \eqn{\phi = 1}{phi = 1} there for
+#' `"GPD"` and `"LKD"`, \eqn{\phi = 2}{phi = 2} for `"NB1"` and
+#' \eqn{\pi = 1/2}{pi = 1/2} for the inflation part. A single constant column
+#' \eqn{c}{c} gives the model of `~ 1` with the coefficient divided by \eqn{c}{c}. With
+#' `regime = "full"` and no combination of the dispersion columns that is positive in
+#' every row, the only admissible shape is \eqn{\beta = 0}{beta = 0} and the LKD fit is
+#' that of the GPD.
+#'
 #' With `formula.zi` the response follows the mixture (Lambert, 1992)
 #' \deqn{P(Y_i = y) = \pi_i I(y = 0) + (1 - \pi_i) P_i(y), \quad
 #'   \mathrm{logit}(\pi_i) = v_i^\top \alpha,}{P(Y_i = y) = pi_i I(y = 0) + (1 - pi_i) P_i(y),  logit(pi_i) = v_i' alpha,}
@@ -112,8 +121,19 @@
 #'     without inflation (when the constant is in the span of the covariates);
 #'   \item the full regime, for `regime = "auto"` or `"truncated"` without `t.cap`;
 #'   \item GPD within LKD, NB1 within LKD with constant dispersion, and Poisson
-#'     within all families.
+#'     within GPD and LKD;
+#'   \item Poisson as a limit of NB1, when the constant is in the span of the columns
+#'     of the dispersion design, or when this design is a single column of one sign whose
+#'     largest absolute value is at most 10 times the smallest.
 #' }
+#' The Poisson is not a member of the NB1 family, which has
+#' \eqn{\phi_i > 1}{phi_i > 1}. It is a limit of it if and only if some combination of
+#' the columns of the dispersion design is positive in every row, so that the predictor
+#' can go to \eqn{-\infty}{-Inf} in all of them. The predictor is bounded below by -300:
+#' when this combination varies much more across rows than in the case above,
+#' \eqn{\phi_i}{phi_i} stays above 1 in some rows, and the log-likelihood of the NB1 fit
+#' can be below that of the Poisson fit.
+#'
 #' In the truncated regime, support changes separate many local maxima in small
 #' samples. For total counts up to 1000, the search continues from the best point
 #' with starts one standard error away along the least determined direction and, for
@@ -135,6 +155,15 @@
 #' the limit law. `logLik` is the log-likelihood at `eta.beta = 30`, slightly
 #' below the supremum, and the coefficients reproduce it only at full precision:
 #' rounded values of coefficients at a bound do not define the same law.
+#'
+#' With `t.cap` \eqn{= c}{= c} the truncated LKD also has a limit as
+#' \eqn{\beta \to 1}{beta -> 1} with
+#' \eqn{\lambda_i = \mu_i \{(1 - \beta) / \phi_i\}^{1/2}}{lambda_i = mu_i sqrt((1 - beta) / phi_i)}
+#' fixed: \eqn{P(y)} proportional to
+#' \eqn{\Gamma(\lambda_i + y) / \{\Gamma(\lambda_i) y!\}}{gamma(lambda_i + y) / (gamma(lambda_i) y!)},
+#' \eqn{y = 0, \dots, c}{y = 0, ..., c}. When `formula.phi` has no constant, the maximum
+#' of this law is one of the starting points. It is a supremum that is not attained: a fit
+#' that ends there has `eta.beta` near its bound 30 and a `logLik` slightly below it.
 #'
 #' In a zero-inflated truncated fit a covariate can separate zeros from the positive
 #' counts: all observations beyond the most extreme positive count are zeros. The
@@ -237,7 +266,8 @@
 #'   \eqn{\mu_i}{mu_i}, \eqn{\phi_i}{phi_i} and \eqn{\pi_i}{pi_i}.}
 #' \item{truncated}{logical vector, `TRUE` for observations whose fitted
 #'   distribution has a finite support.}
-#' \item{beta}{fitted shape: a scalar for `"LKD"`, a vector for `"NB1"`, 0
+#' \item{beta}{fitted shape: a scalar for `"LKD"` (0 when the solution of the full
+#'   regime is that of the GPD on the wall), a vector for `"NB1"`, 0
 #'   otherwise.}
 #' \item{linear.predictors}{\eqn{\log \mu_i}{log mu_i}, including the offset.}
 #' \item{logLik, AIC, BIC}{maximized log-likelihood and information criteria.}
@@ -407,8 +437,8 @@ lkdreg <- function(formula,
   check_design(Z_phi, "formula.phi")
   if (has_zi) check_design(V_zi, "formula.zi")
 
-  tc <- if (is.null(t.cap)) -1L else t.cap
-  if (tc >= 0L && regime != "full" && any(y > tc)) {
+  cap <- if (is.null(t.cap)) -1L else t.cap
+  if (cap >= 0L && regime != "full" && any(y > cap)) {
     stop("The response has counts above `t.cap`, which have probability zero.", call. = FALSE)
   }
 
@@ -439,6 +469,8 @@ lkdreg <- function(formula,
   # (v: 0 none, 1 constant, 2 with covariates) and the regime. Each model starts from the
   # solutions of its submodels, so its log-likelihood is never below theirs.
   const_z <- constant_coef(Z_phi)
+  # Without a constant, coefficients that make the dispersion predictor positive in every row, if any
+  above_z <- if (is.null(const_z)) positive_direction(Z_phi)
   const_v <- if (has_zi) constant_coef(V_zi) else NULL
   one <- matrix(1.0, n, 1L)
   pi0 <- max(0.02, min(0.90, mean(y == 0L) - mean(exp(-mu0))))
@@ -471,7 +503,7 @@ lkdreg <- function(formula,
     out
   }
 
-  engine <- function(m, limit = -Inf) {
+  engine <- function(m, limit = -Inf, tc = cap) {
     Z <- if (m$z) Z_phi else one
     V <- if (m$v == 2L) V_zi else one
     nc <- px + if (m$fam == "Poisson") 0L else ncol(Z) + (m$fam == "LKD")
@@ -511,6 +543,11 @@ lkdreg <- function(formula,
     low <- min(Z %*% w$d) - wall
     if (low < gap) {
       up <- if (m$z) const_z else 1.0
+      if (is.null(up) && !is.null(above_z)) {
+        # A short step where the predictor grows much more in other rows
+        up <- above_z
+        gap <- min(gap, 3.0 / max(Z %*% up))
+      }
       w$d <- if (is.null(up)) {
         d <- qr.coef(qr(Z), rep(wall + 2 * gap, n))
         ifelse(is.na(d), 0.0, d)
@@ -536,7 +573,103 @@ lkdreg <- function(formula,
     fit <- solve_model(m2)
     structure(blocks(as.vector(fit$par), m2), ll = fit$ll)
   }
+  # Starts of the truncated LKD without a constant in the dispersion, at the dispersion coefficients d. A truncated law
+  # with phi near 1 is strongly overdispersed only as beta -> 1, where its dispersion index grows like
+  # 1 / sqrt(1 - beta) and its mean leaves mu. The log-likelihood is evaluated along eta.beta with the total mean kept
+  # at that of the GPD solution w, and its two best local maxima, in decreasing order, are the starts.
+  shape_starts <- function(m, w, d, tc) {
+    run <- engine(m, tc = tc)
+    up <- if (is.null(const_x)) qr.coef(qr(X), rep(1.0, n)) else const_x
+    mean_of <- function(g, d, b) {
+      eta <- cbind(as.vector(X %*% g + off), as.vector(Z_phi %*% d))
+      key <- !duplicated(eta)
+      id <- match(paste(eta[, 1L], eta[, 2L]), paste(eta[key, 1L], eta[key, 2L]))
+      size <- tabulate(id, sum(key))
+      law <- lkd_law_cpp(exp(eta[key, 1L]), exp(eta[key, 2L]), rep(plogis(b), sum(key)), rep(TRUE, sum(key)), tc)
+      index <<- sum(size * law$var) / sum(size * law$mean)
+      sum(size * law$mean)
+    }
+    index <- 1.0
+    # At most the total of the counts: without the cap, the mean of a solution with counts at the cap can be far above it
+    goal <- min(mean_of(w$g, w$d, -30.0), sum(y))
+    level <- 0:29
+    par <- list()
+    val <- rep(-Inf, length(level))
+    g <- w$g
+    for (i in seq_along(level)) {
+      for (k in 1:4) {
+        h <- log(goal / mean_of(g, d, level[i]))
+        if (!is.finite(h)) break
+        g <- g + h * up
+        if (abs(h) < 0.02) break
+      }
+      par[[i]] <- c(g, d, level[i], w$a)
+      if (!all(is.finite(g))) break
+      f <- run(par[[i]], maxit = 0L)
+      if (isTRUE(f$valid) && is.finite(f$ll)) val[i] <- f$ll
+      # The dispersion grows with eta.beta, and so does the cost of the laws: stop well past the dispersion of the data
+      # once the log-likelihood has fallen
+      if (!is.finite(index) || index > 30.0 * max(phi_p, 1.0)) break
+      if (i > 2L && index > 3.0 * max(phi_p, 1.0) && max(val) > -Inf && val[i] < val[i - 1L] &&
+          max(val) - val[i] > 0.1 * abs(max(val))) break
+    }
+    peak <- which(val > -Inf & val >= c(-Inf, val[-length(val)]) & val >= c(val[-1L], -Inf))
+    par[utils::head(peak[order(-val[peak])], 2L)]
+  }
+  # Under a cap c the law tends, as beta -> 1 with lambda = mu sqrt((1 - beta) / phi) fixed, to P(y) proportional to
+  # gamma(lambda + y) / (gamma(lambda) y!), y = 0, ..., c. Without inflation its log-likelihood is concave in log(lambda), which
+  # is linear in all the covariates, and the start is its maximum, placed at a large eta.beta. With inflation the zeros
+  # have the weight of the counts, updated in a few steps.
+  cap_limit_start <- function(m, w, eta = 26.0) {
+    up <- if (is.null(const_x)) qr.coef(qr(X), rep(1.0, n)) else const_x
+    both <- qr(cbind(X, Z_phi))
+    Q <- qr.Q(both)[, seq_len(both$rank), drop = FALSE] * sqrt(n)
+    zero <- if (m$v > 0L) plogis(as.vector((if (m$v == 2L) V_zi else one) %*% w$a)) else rep(0.0, n)
+    from <- pmax(y, 1.0)
+    log_p <- function(l) (y > 0) * log(l) + lgamma(l + from) - lgamma(l + cap + 1.0) + lfactorial(cap) - lfactorial(y)
+    u <- qr.coef(qr(Q), rep(log(mean(y) / (1.0 + log(cap))), n) - off)
+    for (k in seq_len(if (m$v > 0L) 5L else 1L)) {
+      l <- exp(as.vector(Q %*% u) + off)
+      use <- ifelse(y == 0, (1.0 - zero) * exp(log_p(l)) / (zero + (1.0 - zero) * exp(log_p(l))), 1.0)
+      # Bounds keep lambda within the range of the gamma functions
+      theta <- function(u) pmin(pmax(as.vector(Q %*% u) + off, -30.0), 30.0)
+      value <- function(u) -sum(use * log_p(exp(theta(u))))
+      score <- function(u) {
+        l <- exp(theta(u))
+        -as.vector(crossprod(Q, use * ((y > 0) + l * (digamma(l + from) - digamma(l + cap + 1.0)))))
+      }
+      u <- tryCatch(stats::optim(u, value, score, method = "BFGS", control = list(maxit = 200L, reltol = 1e-12))$par,
+                    error = function(e) NULL)
+      if (is.null(u)) return(list())
+    }
+    k <- qr.coef(both, as.vector(Q %*% u))
+    k[is.na(k)] <- 0.0
+    # log(lambda) = log(mu) - log(phi) / 2 + log(1 - beta) / 2
+    list(c(k[seq_len(px)] + 0.5 * eta * up, -2.0 * k[-seq_len(px)], eta, w$a))
+  }
+  # The full LKD needs phi (1 - beta) >= 1: when no combination of the covariates is positive in every row, only
+  # beta = 0 is left, and the maximum is that of the GPD at the lower bound of eta.beta
+  gpd_as_lkd <- function(m) {
+    g <- solve_model(replace(m, "fam", "GPD"))
+    w <- blocks(as.vector(g$par), replace(m, "fam", "GPD"))
+    fit <- engine(m)(c(w$g, w$d, -30.0, w$a), maxit = 0L)
+    at <- px + pphi
+    fit$convergence <- if (g$convergence == 0L) 7L else g$convergence
+    fit$at.bound <- fit$convergence == 7L
+    # The law is that of the GPD, with beta exactly 0
+    fit$gpd <- TRUE
+    fit$iterations <- g$iterations
+    fit$affected <- append(as.integer(g$affected), 1L, at)
+    fit$dropped <- append(as.integer(g$dropped), 1L, at)
+    if (length(g$hess.wall)) {
+      # eta.beta is held fixed: its row does not enter the covariance matrix
+      fit$hess.wall <- fit$hess
+      fit$hess.wall[-(at + 1L), -(at + 1L)] <- g$hess.wall
+    }
+    fit
+  }
   compute_model <- function(m) {
+    if (m$fam == "LKD" && m$regime == "full" && m$z && is.null(const_z) && is.null(above_z)) return(gpd_as_lkd(m))
     starts <- nested <- list()
     add <- function(w, em = FALSE, keep = FALSE) {
       s <- structure(unlist(interior(w, m), use.names = FALSE), em = em, keep = keep, base = attr(w, "ll"))
@@ -586,13 +719,29 @@ lkdreg <- function(formula,
       nest(w)
       if (!is.null(up)) w$d <- log(phi_p) * up
       add(w)
-    } else if (m$fam == "NB1" && !is.null(up)) {
+    } else if (m$fam == "NB1") {
       w <- sub_model(m, fam = "Poisson")
-      w$d <- -30.0 * up
-      nest(w)
+      if (!is.null(up)) {
+        w$d <- -30.0 * up
+        nest(w)
+      } else if (!is.null(above_z)) {
+        # The Poisson is the limit where the predictor is very negative in every row, here above its bound -300
+        w$d <- -min(30.0, 300.0 / max(Z_phi %*% above_z)) * above_z
+        nest(w)
+      }
       for (e in c(log(max(0.1, phi_p - 1.0)), -3.0)) {
-        w$d <- e * up
+        # Without a constant, the predictor closest to e
+        w$d <- if (is.null(up)) qr.coef(qr(Z_phi), rep(e, n)) else e * up
         add(w)
+      }
+      if (is.null(up)) {
+        w$d <- rep(0.0, pphi)
+        add(w)
+        # Slopes of either sign in each of several covariates
+        if (pphi > 1L && pphi <= 4L) for (j in seq_len(pphi)) for (e in c(-1.0, 1.0) / max(sd(Z_phi[, j]), 1e-8)) {
+          w$d <- replace(rep(0.0, pphi), j, e)
+          add(w)
+        }
       }
     } else if (m$fam == "LKD") {
       w <- sub_model(m, fam = "GPD")
@@ -603,6 +752,29 @@ lkdreg <- function(formula,
       for (eb in if (m$v == 0L || n <= 200L) c(-2.5, -0.8, 0.2, 1.2) else c(-2.5, 0.2)) {
         w$b <- eb
         add(w)
+      }
+      if (m$regime == "full" && m$z && is.null(up)) {
+        # The covariates may not move the law off the wall as a constant does: the shape halfway to it is a start
+        low <- min(Z_phi %*% w$d)
+        if (low < 1e-3) {
+          w$d <- w$d + min(0.05, 3.0 / max(Z_phi %*% above_z)) * above_z
+          low <- min(Z_phi %*% w$d)
+        }
+        w$b <- log(expm1(low / 2))
+        starts <- c(starts, list(structure(unlist(w, use.names = FALSE), base = attr(w, "ll"))))
+      }
+      if (m$regime != "full" && m$z && is.null(up)) {
+        g <- sub_model(m, fam = "GPD")
+        more <- list()
+        # Laws with a support below the cap are those without it, and their maximum may not show on the capped profile
+        for (tc in unique(c(-1L, cap))) for (d in list(rep(0.0, pphi), g$d)) {
+          v <- shape_starts(m, g, d, tc)
+          # Expensive runs: only the best start with eta.beta > 0, the others being near the starts above
+          if (sum(y) > 1000) v <- utils::head(Filter(function(p) p[px + pphi + 1L] > 0.0, v), 1L)
+          more <- c(more, v)
+        }
+        if (cap >= 0L) more <- c(more, cap_limit_start(m, g))
+        starts <- c(starts, lapply(more, function(v) structure(as.vector(v), keep = TRUE)))
       }
       if (!m$z) {
         # NB1 is the LKD with b = 0, that is beta = 1 - 1 / phi
@@ -651,7 +823,9 @@ lkdreg <- function(formula,
       }
     }
     run <- engine(m, if (is.null(limit)) -Inf else limit$ll)
-    fit <- best_fit(starts, nested, run, screen = if (m$regime == "full") 0L else 6L,
+    # A few iterations do not rank the starts of a shape far from its maximum
+    screen <- if (m$regime == "full" || (m$fam == "LKD" && is.null(up))) 0L else 6L
+    fit <- best_fit(starts, nested, run, screen = screen,
                     quick = sum(y) > 1000, onward = onward)
     if (has_limit) {
       limit <- limit_maximum(list(as.vector(fit$par)), y, X, Z, off, rep_len(up, ncol(Z)), control, limit)
@@ -659,10 +833,17 @@ lkdreg <- function(formula,
       fit <- prefer_limit(fit, limit, function(p, maxit) if (is.null(maxit)) free(p) else free(p, maxit = maxit),
                           px, rep_len(up, ncol(Z)), const_x)
     }
+    if (m$fam == "LKD" && m$regime == "full" && m$z && is.null(const_z) && fit$convergence == 3L) {
+      # The score of beta is zero at beta = 0 for every phi, and beta > 0 only tightens phi (1 - beta) >= 1:
+      # a verified maximum of the GPD on that wall satisfies the first-order conditions of the LKD
+      g <- solve_model(replace(m, "fam", "GPD"))
+      if (g$convergence == 4L && fit$ll <= g$ll + 1e-8) fit <- gpd_as_lkd(m)
+    }
     fit
   }
 
-  fit <- solve_model(list(fam = family, z = family != "Poisson" && pphi > 1L,
+  # Only the column 1 is the constant submodel: any other single column has its own predictor
+  fit <- solve_model(list(fam = family, z = family != "Poisson" && !(pphi == 1L && all(Z_phi == 1.0)),
                           v = if (!has_zi) 0L else if (pv == 1L && all(V_zi == 1.0)) 1L else 2L,
                           regime = regime))
   if (!is.null(origin)) {
@@ -703,7 +884,7 @@ lkdreg <- function(formula,
   eta_phi <- if (family != "Poisson") as.vector(Z_phi %*% delta_hat)
   disp <- count_dispersion(family, eta_phi, unname(shape_hat), n)
   phi_vec <- disp$phi
-  beta_hat <- disp$beta
+  beta_hat <- if (isTRUE(fit$gpd)) 0.0 else disp$beta
 
   # Mean of the response under the fitted distribution, with truncation and zero inflation
   law <- count_moments(family, regime, t.cap, mu_hat, phi_vec, beta_hat, pi_vec)

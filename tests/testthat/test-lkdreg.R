@@ -55,3 +55,293 @@ test_that("lkdreg fits Truncated Normalized underdispersed LKD and ZILKD via C++
   expect_lt(f_zi$AIC, f_nozi$AIC)
   expect_lt(abs(mean(f_zi$pi) - 0.30), 0.08)
 })
+
+test_that("a single dispersion column has its own predictor", {
+  set.seed(4)
+  n <- 200L
+  d <- data.frame(x = runif(n, 0.5, 1.5), two = 2, minus = -1.5)
+  d$all <- lagrangedist::rlkd(n, 5, exp(d$x), 0)
+  d$inflated <- d$all * rbinom(n, 1, 0.8)
+  loglik <- function(p, y, x, fam, zi) {
+    e <- p[2] * x
+    f <- switch(fam,
+      GPD = lagrangedist::dlkd(y, exp(p[1]), exp(e), 0),
+      NB1 = dnbinom(y, mu = exp(p[1]), size = exp(p[1] - e)),
+      LKD = lagrangedist::dlkd(y, exp(p[1]), exp(e), plogis(p[3]))
+    )
+    pi <- if (zi) plogis(p[length(p)]) else 0
+    sum(log((y == 0) * pi + (1 - pi) * f))
+  }
+  for (fam in c("GPD", "NB1", "LKD")) for (zi in c(FALSE, TRUE)) {
+    d$y <- if (zi) d$inflated else d$all
+    zero <- if (zi) ~ 1
+    f <- suppressWarnings(lkdreg(y ~ 1, ~ 0 + x, zero, data = d, family = fam, regime = "full"))
+    expect_equal(f$logLik, loglik(f$par, d$y, d$x, fam, zi), tolerance = 1e-9)
+    if (fam != "LKD") {
+      o <- optim(c(1.6, 0.8, if (zi) -1.5), function(p) -loglik(p, d$y, d$x, fam, zi),
+                 control = list(reltol = 1e-12, maxit = 2000))
+      expect_equal(f$logLik, -o$value, tolerance = 1e-8)
+    }
+    # A constant column gives the model of `~ 1` in the units of the column
+    one <- suppressWarnings(lkdreg(y ~ 1, ~ 1, zero, data = d, family = fam, regime = "full"))
+    for (v in c("two", "minus")) {
+      g <- suppressWarnings(lkdreg(y ~ 1, reformulate(c("0", v)), zero, data = d, family = fam, regime = "full"))
+      expect_equal(g$logLik, one$logLik, tolerance = 1e-9)
+      expect_equal(g$phi, one$phi, tolerance = 1e-5)
+      expect_equal(sqrt(g$vcov[2, 2]) * abs(d[[v]][1]), sqrt(one$vcov[2, 2]), tolerance = 1e-4)
+      expect_identical(g$convergence, one$convergence)
+    }
+  }
+})
+
+test_that("an NB1 dispersion submodel needs no constant", {
+  set.seed(6)
+  d <- data.frame(x = runif(200, 0.5, 1.5), v = rnorm(200))
+  d$y <- rnbinom(200, mu = 5, size = 5 / exp(d$x + 0.4 * d$v))
+  loglik <- function(p) sum(dnbinom(d$y, mu = exp(p[1]), size = exp(p[1] - p[2] * d$x - p[3] * d$v), log = TRUE))
+  f <- lkdreg(y ~ 1, ~ 0 + x + v, data = d, family = "NB1")
+  o <- optim(c(1.6, 1, 0), function(p) -loglik(p), control = list(reltol = 1e-12, maxit = 2000))
+  expect_identical(as.integer(f$convergence), 0L)
+  expect_equal(f$logLik, loglik(f$par), tolerance = 1e-10)
+  expect_equal(f$logLik, -o$value, tolerance = 1e-8)
+  # Two local maxima, at slopes of different size
+  set.seed(108)
+  z <- rnorm(30)
+  y <- rnbinom(30, mu = 8, size = 8 / exp(0.3 + 1.2 * z))
+  expect_gt(lkdreg(y ~ 1, ~ 0 + z + I(z^2), family = "NB1")$logLik, -78.8239)
+})
+
+test_that("the shape of a full LKD with one dispersion covariate reaches a wall near beta = 0", {
+  set.seed(5179)
+  z <- rexp(400) + 0.01
+  y <- lagrangedist::rlkd(400, 2, pmax(2, exp(0.3 + 1.2 * z)), 0.5)
+  gpd <- lkdreg(y ~ 1, ~ 0 + z, family = "GPD", regime = "full")
+  f <- lkdreg(y ~ 1, ~ 0 + z, regime = "full")
+  # Direct maximum over the shape, along the wall and inside
+  value <- function(p) {
+    phi <- exp(p[2] * z)
+    beta <- plogis(p[3])
+    if (min(phi) * (1 - beta) < 1) return(1e10)
+    -sum(lagrangedist::dlkd(y, exp(p[1]), phi, beta, log = TRUE))
+  }
+  start <- c(gpd$par, log(expm1(min(log(gpd$phi)) / 2)))
+  o <- optim(start, value, control = list(reltol = 1e-14, maxit = 5000))
+  expect_gte(f$logLik, gpd$logLik)
+  expect_gte(f$logLik, -o$value - 1e-6)
+})
+
+test_that("a truncated LKD without a constant in the dispersion reaches the maximum near beta = 1", {
+  loglik <- function(p, y, z) {
+    sum(lagrangedist::dlkd(y, exp(p[1]), exp(p[2] * z), plogis(p[3]), truncate = TRUE, log = TRUE))
+  }
+  set.seed(26)
+  z <- rbinom(60, 1, 0.5)
+  y <- rnbinom(60, mu = 3, size = 1)
+  for (regime in c("auto", "truncated")) {
+    f <- lkdreg(y ~ 1, ~ 0 + z, regime = regime)
+    expect_equal(f$logLik, loglik(f$par, y, z), tolerance = 1e-10)
+    expect_gte(f$logLik, loglik(c(0.7099, -0.1368, 3.899), y, z))
+    expect_gt(f$logLik, lkdreg(y ~ 1, ~ 0 + z, family = "GPD")$logLik + 10)
+  }
+  # Two columns, one of them of both signs
+  set.seed(2)
+  v <- rnorm(60)
+  g <- lkdreg(y ~ 1, ~ 0 + z + v)
+  expect_gte(g$logLik, f$logLik - 1e-8)
+  # A maximum that few iterations from each start do not rank first
+  set.seed(916031)
+  n <- sample(c(40, 120, 250), 1)
+  v <- rnorm(n)
+  z <- rgamma(n, 3, 2) + 0.1
+  mu <- exp(runif(1, 0.5, 1.5))
+  y <- lagrangedist::rlkd(n, mu, pmax(1.3, exp(runif(1, 0.3, 0.8) * z)), 0.2) * rbinom(n, 1, 0.75)
+  f <- lkdreg(y ~ 1, ~ 0 + z + v)
+  expect_gt(f$logLik, -81.5462)
+  # The profile along eta.beta falls before it rises to the maximum
+  set.seed(913021)
+  n <- sample(c(40, 120, 250), 1)
+  rnorm(n)
+  z <- rbinom(n, 1, 0.6)
+  mu <- exp(runif(1, 0.5, 1.5))
+  y <- lagrangedist::rlkd(n, mu, pmax(1.3, exp(runif(1, 0.3, 0.8) * z)), 0.2)
+  expect_gt(lkdreg(y ~ 1, ~ 0 + z)$logLik, -92.9759)
+})
+
+test_that("an NB1 with a dispersion covariate of one sign is not below the Poisson", {
+  set.seed(27)
+  m <- sample(c(20, 80), 1)
+  x <- runif(m, 0.2, 2)
+  v <- rnorm(m)
+  y <- rbinom(m, 4, 0.5)
+  poisson <- lkdreg(y ~ 1, family = "Poisson")$logLik
+  for (phi in list(~ 0 + x, ~ 0 + I(-x), ~ 0 + x + I(x * v))) {
+    expect_gte(lkdreg(y ~ 1, phi, family = "NB1")$logLik, poisson - 1e-8)
+  }
+})
+
+test_that("positive_direction() finds a combination of columns that is positive in every row", {
+  set.seed(1)
+  x <- runif(40, 0.5, 2)
+  v <- rnorm(40)
+  for (Z in list(cbind(-x), cbind(v, x + 3 * v), cbind(v, v^2), cbind(1 + v, 1 - v))) {
+    expect_equal(min(Z %*% lagrangereg:::positive_direction(Z)), 1, tolerance = 1e-8)
+  }
+  for (Z in list(cbind(v), cbind(v, rev(v)), cbind(rep(0:1, 20)), cbind(c(1, -1, 0.3), c(2, -2, 5)))) {
+    expect_null(lagrangereg:::positive_direction(Z))
+  }
+})
+
+test_that("the full LKD is the GPD on the wall when the dispersion covariate has both signs", {
+  set.seed(8)
+  d <- data.frame(z = rnorm(80), x = rnorm(80))
+  d$y <- lagrangedist::rlkd(80, 3 * exp(0.2 * d$x), 2, 0)
+  for (phi in list(~ 0 + z, ~ 0 + z + I(z^2))) {
+    f <- expect_silent(lkdreg(y ~ x, phi, data = d, regime = "full"))
+    g <- lkdreg(y ~ x, phi, data = d, family = "GPD", regime = "full")
+    expect_identical(as.integer(f$convergence), 4L)
+    expect_equal(f$logLik, g$logLik, tolerance = 1e-9)
+    # Only the mean coefficients have a standard error, that of the smaller model
+    expect_equal(vcov(f)[1:2, 1:2], vcov(g)[1:2, 1:2], tolerance = 1e-6)
+    expect_true(all(is.na(diag(vcov(f))[-(1:2)])))
+    expect_output(print(summary(f)), "wall")
+  }
+  # Combinations that are positive in every row exist, but leave almost no room for beta > 0
+  set.seed(24)
+  z <- rnorm(100)
+  y <- rnbinom(100, mu = 3, size = 2)
+  expect_identical(as.integer(lkdreg(y ~ 1, ~ 0 + z + I(z^2), regime = "full")$convergence), 4L)
+})
+
+test_that("a constant dispersion column has the convergence code of the constant", {
+  set.seed(604)
+  d <- data.frame(y = local({
+    m <- sample(c(30, 100), 1)
+    rnorm(m)
+    rpois(m, 2)
+  }), k = -3)
+  one <- lkdreg(y ~ 1, ~ 1, data = d, regime = "full")
+  f <- lkdreg(y ~ 1, ~ 0 + k, data = d, regime = "full")
+  expect_identical(f$convergence, one$convergence)
+  expect_equal(f$logLik, one$logLik, tolerance = 1e-9)
+})
+
+test_that("the note of lrtest() counts the dispersion coefficients", {
+  set.seed(9)
+  d <- data.frame(x = runif(80, 0.5, 1.5), v = rnorm(80))
+  d$y <- rnbinom(80, mu = 3, size = 2)
+  null <- lkdreg(y ~ 1, data = d, family = "Poisson")
+  note <- function(phi, family) lrtest(null, lkdreg(y ~ 1, phi, data = d, family = family, regime = "full"))$note
+  expect_match(note(~ 0 + x, "GPD"), "the coefficient of a covariate")
+  expect_match(note(~x, "GPD"), "several coefficients")
+  expect_match(note(~x, "NB1"), "the coefficient of the covariate is")
+  expect_match(note(~ x + v, "NB1"), "the coefficients of the covariates are")
+})
+
+test_that("a capped LKD without a constant in the dispersion reaches the maximum", {
+  fit <- function(seed, over) {
+    set.seed(7700000 + seed)
+    n <- sample(c(60, 150, 300, 400), 1)
+    z <- switch(1 + seed %% 4, rpois(n, 1), rbinom(n, 1, 0.5), runif(n, 0.2, 2), rnorm(n))
+    y <- rnbinom(n, mu = exp(runif(1, 0.3, 1.5)), size = runif(1, 0.7, 3))
+    suppressWarnings(lkdreg(y ~ 1, ~ 0 + z, t.cap = max(y) + over))
+  }
+  # The support ends below the cap, and the maximum is that without a cap
+  f <- fit(313, 1)
+  law <- lagrangedist::dlkd(f$y, exp(0.8581), exp(-0.7869 * f$Z.phi[, 1]), plogis(4.557), truncate = TRUE,
+                            t.cap = 14, log = TRUE)
+  expect_gte(f$logLik, sum(law))
+  # The profile at the dispersion coefficients of the GPD, and the match of the mean along it
+  expect_gt(fit(324, 0)$logLik, -122.2485)
+  expect_gt(fit(124, 1)$logLik, -114.2573)
+  # The maximum is that of the limit law as beta -> 1
+  f <- fit(299, 2)
+  limit <- function(p) {
+    l <- exp(p[1] + p[2] * f$Z.phi[, 1])
+    sum(lgamma(l + f$y) - lgamma(l) - lfactorial(f$y) - lgamma(l + f$t.cap + 1) + lgamma(l + 1) + lfactorial(f$t.cap))
+  }
+  o <- optim(c(0, 0), limit, control = list(fnscale = -1, reltol = 1e-12, maxit = 1000))
+  expect_equal(f$logLik, o$value, tolerance = 2e-5)
+  expect_identical(as.integer(f$convergence), 7L)
+})
+
+test_that("the profile near beta = 1 keeps the total of the counts under a cap", {
+  # Counts at the cap: without the cap, the mean of the GPD solution is far above the total
+  d <- data.frame(
+    y = c(1, 0, 0, 0, 0, 3, 0, 0, 0, 0, 2, 3, 0, 0, 1, 8, 0, 0, 11, 1, 0, 0, 2, 0, 4, 0, 4, 8, 1, 0),
+    z1 = c(1.17, 0.939, 1.13, 0.536, 0.908, 1.43, 1.15, 1.48, 1.25, 1.17, 1.28, 1.48, 0.892, 0.904, 1.28, 0.883,
+           0.541, 0.666, 0.793, 1.46, 1.21, 0.578, 1.41, 0.58, 1.36, 1.39, 1.12, 0.651, 1.22, 0.812),
+    z2 = c(0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 1, 1, 0, 0, 1, 0, 0, 1, 1, 1, 0, 1, 1, 0, 0, 1, 1, 0, 1),
+    z3 = c(0.565, -0.611, 0.599, -2.17, 1.09, 0.383, 0.644, 0.0672, 1.17, -0.275, 0.0723, 1.72, 0.0583, 0.303,
+           1.02, 0.656, -0.8, 0.388, 0.914, 0.851, 1.12, -0.886, -0.998, -1.34, 0.0945, 0.896, -0.181, 0.854,
+           -0.0289, 0.902)
+  )
+  f <- suppressWarnings(lkdreg(y ~ 1, ~ 0 + z1 + z2 + z3, data = d, t.cap = 11))
+  expect_gt(f$logLik, -39.1)
+})
+
+test_that("the starts near beta = 1 of the LKD cover phi = 1 and large totals", {
+  # The profile at phi = 1 in every row
+  d <- data.frame(
+    y = c(0, 4, 0, 2, 0, 0, 3, 2, 0, 0, 3, 10, 2, 7, 3, 0, 0, 0, 1, 1, 1, 5, 0, 2, 2),
+    x = c(1.35, -1.24, 0.666, -1.26, 0.657, -0.147, -2.34, 0.157, 0.669, -1.26, -0.655, -2.22, -0.619, -0.181,
+          -0.0921, 0.151, 0.513, -0.399, 1.76, 0.506, 0.135, -2.11, 1.24, 0.529, -0.678),
+    off = c(0.18, 0.0896, -0.0304, -0.309, -0.21, -0.318, -0.307, -0.344, 0.307, -0.0452, 0.255, -0.014, 0.226,
+            0.257, -0.213, -0.35, 0.0462, 0.476, 0.184, 0.22, 0.321, 0.0911, 0.162, 0.342, -0.27),
+    z1 = c(2, 1, 0, 1, 0, 1, 1, 0, 1, 1, 0, 0, 2, 2, 3, 1, 0, 2, 2, 2, 0, 1, 1, 2, 2),
+    z2 = c(1, 2, 1, 0, 1, 0, 0, 1, 1, 1, 1, 1, 1, 1, 0, 0, 1, 2, 0, 1, 3, 1, 2, 0, 2),
+    z3 = c(-1.09, 0.307, 0.841, -0.107, -0.879, -0.256, -0.676, 1.07, 1.07, 0.653, 1.67, 0.0668, -0.123, 2.24, 0.626,
+           0.723, 1.81, 0.328, -0.168, 1.26, -0.117, 1.77, 1.33, -1.08, -0.00131)
+  )
+  f <- suppressWarnings(lkdreg(y ~ x + offset(off), ~ 0 + z1 + z2 + z3, ~ 1, data = d))
+  expect_gt(f$logLik, -36.75)
+  # A total above 1000
+  set.seed(6621257)
+  n <- sample(c(100, 200, 400, 700), 1)
+  z <- rpois(n, 1)
+  v <- rnorm(n)
+  x <- rnorm(n)
+  mu <- exp(runif(1, 0.7, 2) + 0.2 * x)
+  y <- rnbinom(n, mu = mu, size = runif(1, 0.7, 4))
+  expect_gt(sum(y), 1000)
+  expect_gt(lkdreg(y ~ x, ~ 0 + z + v)$logLik, -551.9372)
+})
+
+test_that("the Poisson start of the NB1 respects the bound of the predictor", {
+  set.seed(550396)
+  n <- sample(c(15, 30, 80, 250), 1)
+  rnorm(n)
+  z <- -exp(rnorm(n, 0, 2))
+  rbinom(n, sample(c(3, 6, 20), 1), 0.4)
+  x <- rnorm(n)
+  y <- rpois(n, 2)
+  f <- lkdreg(y ~ x, ~ 0 + z, family = "NB1")
+  expect_gt(f$logLik, -51.2463)
+})
+
+test_that("the full LKD equal to the GPD has its law and its standard errors", {
+  set.seed(8)
+  d <- data.frame(z = rnorm(80))
+  d$y <- rpois(80, 3)
+  f <- lkdreg(y ~ 1, ~ 0 + z, data = d, regime = "full")
+  g <- lkdreg(y ~ 1, ~ 0 + z, data = d, family = "GPD", regime = "full")
+  expect_identical(f$beta, 0)
+  # Only eta.beta and the dispersion leave the covariance matrix
+  expect_equal(sqrt(vcov(f)[1, 1]), sqrt(vcov(g)[1, 1]), tolerance = 1e-8)
+  set.seed(1)
+  r <- expect_silent(residuals(f))
+  set.seed(1)
+  expect_identical(r, residuals(g))
+  for (type in c("response", "mu", "dispersion", "shape")) {
+    expect_identical(predict(f, newdata = d[1:5, ], type = type), predict(g, newdata = d[1:5, ], type = type))
+  }
+  expect_equal(fitted(f), fitted(g))
+  expect_equal(scoring.rules(f), scoring.rules(g))
+})
+
+test_that("lrtest() says that the Poisson is not a member of the NB1 family", {
+  set.seed(5)
+  d <- data.frame(x = runif(60, 1, 3), z = rnorm(60), y = rpois(60, 3))
+  null <- lkdreg(y ~ 1, data = d, family = "Poisson")
+  expect_error(lrtest(null, lkdreg(y ~ 1, ~ 0 + x, data = d, family = "NB1")), "only a limit of it")
+  expect_error(lrtest(null, lkdreg(y ~ 1, ~ 0 + z, data = d, family = "NB1")), "nor a limit of it")
+})

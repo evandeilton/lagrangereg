@@ -52,10 +52,10 @@
 
 \item{...}{Further arguments; passed to \code{\link[stats:printCoefmat]{stats::printCoefmat()}} by the print
 method of the summary. The other methods accept the standard arguments of
-the methods for \code{lm} and \code{glm} objects, such as \code{complete} or \code{na.action},
-and ignore names that they do not know. A name close to one of the
-arguments of the method, such as \code{nwdata} for \code{newdata}, is an error, and
-so is a request for a result that is not available: \code{se.fit = TRUE} or
+the methods for \code{lm} and \code{glm} objects, such as \code{complete} or, for new data
+in \code{predict()}, \code{na.action}, and ignore names that they do not know. A name
+close to one of the arguments of the method, such as \code{nwdata} for \code{newdata},
+is an error, and so is a request for a result that is not available: \code{se.fit = TRUE} or
 \code{interval} in \code{predict()}, \code{correlation = TRUE}, \code{dispersion} or \code{vcov} in
 \code{summary()}, and \code{REML = TRUE} in \code{logLik()}. \code{vcov()} and \code{summary()}
 accept \code{vcov.type}, with the values of \code{type} in \code{vcov()}.}
@@ -160,8 +160,13 @@ For new data:
 \item Each submodel is evaluated with its own formula and with the factor
 levels, contrasts and data-dependent bases of the fit, so \code{newdata} needs
 only the variables of the submodels that \code{type} uses. A factor may have
-only some of the levels, in any order; a new level is an error. Rows with
-missing values give \code{NA}.
+only some of the levels, in any order; a new level is an error.
+\item With \code{na.action = na.omit}, \code{predict()} leaves out the rows with a missing
+value in the model frame of any submodel, which includes the \code{NaN} of a
+transformation such as \code{log(x)}, or, where \code{type} depends on it, a missing
+number of trials. With \code{na.action = na.fail} such rows are an error. With
+\code{na.pass} or \code{na.exclude}, as by default, they are kept, with \code{NA} where the
+value depends on what is missing.
 \item \code{\link[stats:offset]{stats::offset()}} terms of the formula are evaluated in \code{newdata}. The
 values given to the argument \code{offset} of the fit are not known for new
 rows: supply them in \code{offset}, otherwise the types that depend on the mean

@@ -36,8 +36,17 @@ check_nested <- function(m0, m1) {
   Z0 <- dispersion_design(m0)
   Z1 <- dispersion_design(m1)
   one <- matrix(1.0, sum(use), 1L)
+  if (paste(m0$family, m1$family) == "Poisson NB1" && !in_span(one, rows(Z1))) {
+    # The Poisson has phi = 1 and the NB1 phi > 1; without a constant the reference of the test is not available
+    fail("the Poisson is not a member of the NB1 family, ",
+         if (is.null(positive_direction(rows(Z1)))) {
+           "nor a limit of it, because no combination of the dispersion columns is positive in every row"
+         } else {
+           "only a limit of it, and this test is available only with a constant in the dispersion submodel"
+         })
+  }
   # The dispersion of these null families is reached as the constant of the predictor varies
-  needs_one <- paste(m0$family, m1$family) %in% c("Poisson NB1", "NB1 LKD") ||
+  needs_one <- (m0$family == "NB1" && m1$family == "LKD") ||
     (is.null(Z0) && identical(m1$link.s, "log"))
   if (!is.null(Z1) && ((!is.null(Z0) && !in_span(rows(Z0), rows(Z1))) || (needs_one && !in_span(one, rows(Z1))))) {
     fail("the dispersion submodel of the smaller one is not contained in that of the larger one")
@@ -90,13 +99,20 @@ lrt_reference <- function(m0, m1, df) {
   unknown <- function(note) list(kind = "unknown", note = note)
   Z1 <- dispersion_design(m1)
   one_par <- !is.null(Z1) && is_constant(Z1)
-  slopes <- "the coefficients of the covariates are not identified under the null model"
+  # Words for one coefficient of a covariate or for several
+  slopes <- function(M) {
+    if (ncol(M) > 1L + (!is.null(constant_coef(M)))) {
+      "the coefficients of the covariates are not identified under the null model"
+    } else {
+      "the coefficient of the covariate is not identified under the null model"
+    }
+  }
   full <- identical(m1$regime, "full")
   # Null value s = 0: interior except for the log link
   s_zero <- if (!identical(m1$link.s, "log")) regular else if (one_par) {
     boundary("s = 0 is on the boundary of the parameter space")
   } else {
-    unknown(paste("s = 0 is on the boundary and", slopes))
+    unknown(paste("s = 0 is on the boundary and", slopes(Z1)))
   }
   r_zero <- function() {
     if (singular_at_r0(m0, m1)) return(unknown("the information of (s, r) is singular at r = 0"))
@@ -108,10 +124,11 @@ lrt_reference <- function(m0, m1, df) {
     "Poisson GPD" = if (!full) regular else if (one_par) {
       boundary("phi = 1 is on the boundary of the full regime")
     } else {
-      unknown("phi = 1 is on the boundary of the full regime for several coefficients")
+      unknown(paste("phi = 1 is on the boundary of the full regime for",
+                    if (ncol(Z1) > 1L) "several coefficients" else "the coefficient of a covariate"))
     },
     "Poisson NB1" = if (one_par) boundary("phi = 1 is on the boundary of the parameter space") else {
-      unknown(paste("phi = 1 is on the boundary and", slopes))
+      unknown(paste("phi = 1 is on the boundary and", slopes(Z1)))
     },
     "Poisson LKD" = , "GPD LKD" = fold,
     "NB1 LKD" = if (full) unknown("the NB1 is on the wall phi (1 - beta) = 1 of the full regime") else regular,
@@ -126,7 +143,7 @@ lrt_reference <- function(m0, m1, df) {
   zero <- if (isTRUE(m0$zero.inflated) || !isTRUE(m1$zero.inflated)) regular else if (is_constant(m1$V.zi)) {
     boundary("pi = 0 is on the boundary of the parameter space")
   } else {
-    unknown(paste("pi = 0 is on the boundary and", slopes))
+    unknown(paste("pi = 0 is on the boundary and", slopes(m1$V.zi)))
   }
   # A null estimate at a wall, a limit or a flat direction is not interior
   null <- if (m0$convergence %in% 4:7) {

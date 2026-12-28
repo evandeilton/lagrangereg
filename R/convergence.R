@@ -522,6 +522,46 @@ constant_coef <- function(M) {
   if (max(abs(M %*% b - 1.0)) < 1e-8) unname(b) else NULL
 }
 
+# Coefficients v with min(Z v) = 1, or NULL when no combination of the columns is positive in every row. With the
+# rows a_i scaled to unit length, let q = sum(l_i a_i), l >= 0, minimize |q|^2 + (1 - sum(l))^2. Optimality gives
+# a_i q >= 1 - sum(l) for every row, so q is such a combination unless sum(l) = 1 and q = 0, which is the case
+# where none exists (Gordan's theorem).
+positive_direction <- function(Z) {
+  unit <- apply(abs(Z), 2L, max)
+  A <- sweep(Z, 2L, unit, "/")
+  size <- sqrt(rowSums(A^2))
+  if (any(size == 0.0)) return(NULL)
+  A <- unname(rbind(t(unique(A / size)), 1.0))
+  b <- c(numeric(ncol(Z)), 1.0)
+  # Nonnegative least squares by active sets (Lawson and Hanson)
+  l <- numeric(ncol(A))
+  on <- integer(0)
+  for (i in seq_len(200L)) {
+    w <- as.vector(crossprod(A, b - A %*% l))
+    w[on] <- -Inf
+    if (max(w) < 1e-12) break
+    on <- c(on, which.max(w))
+    repeat {
+      s <- qr.coef(qr(A[, on, drop = FALSE], tol = 1e-14), b)
+      s[is.na(s)] <- 0.0
+      if (all(s > 0.0)) break
+      out <- s <= 0.0
+      step <- min((l[on] / (l[on] - s))[out], 1.0)
+      l[on] <- l[on] + step * (s - l[on])
+      drop <- out & l[on] <= 1e-14
+      if (!any(drop)) drop[which(out)[1L]] <- TRUE
+      l[on[drop]] <- 0.0
+      on <- on[!drop]
+      if (!length(on)) break
+    }
+    if (length(on)) l[on] <- s
+  }
+  v <- as.vector(A[-nrow(A), , drop = FALSE] %*% l) / unit
+  low <- min(Z %*% v)
+  # The gap 1 - sum(l) is at rounding level when the combination does not exist
+  if (1.0 - sum(l) < 1e-10 || !is.finite(low) || low <= 0.0) NULL else v / low
+}
+
 # Control list updated with the control arguments given in `...`; other arguments are an error
 merge_control <- function(control, dots) {
   # A plain list may hold only some of the control parameters
@@ -557,12 +597,28 @@ check_dots <- function(own, standard = character(0), ...) {
 # Error when a standard argument asks for a result that the method does not have
 not_available <- function(what) stop(what, " not available for these models.", call. = FALSE)
 
-# TRUE when a variable of the predictors is missing in some row of newdata; the response is not needed
+# TRUE for the rows of newdata with a missing value in the model frame of some submodel, such as a covariate or the
+# NaN of a transformation; the response is not needed. A submodel whose variables are not all available counts by those
+# in newdata.
 missing_predictors <- function(object, newdata) {
-  vars <- unique(unlist(lapply(object$design, function(d) {
-    if (!is.null(d$terms)) all.vars(stats::delete.response(d$terms))
-  })))
-  anyNA(newdata[intersect(vars, names(newdata))])
+  out <- rep(FALSE, nrow(newdata))
+  for (d in object$design) if (!is.null(d$terms)) {
+    tt <- stats::delete.response(d$terms)
+    frame <- tryCatch(suppressWarnings(model.frame(tt, newdata, na.action = stats::na.pass, xlev = d$xlevels)),
+                      error = function(e) NULL)
+    if (is.null(frame) || nrow(frame) != nrow(newdata)) frame <- newdata[intersect(all.vars(tt), names(newdata))]
+    if (length(frame)) out <- out | !stats::complete.cases(frame)
+  }
+  out
+}
+
+# Rows of new data that `na.action` keeps, given the rows `absent` with missing values. The rows that
+# na.exclude() removes are kept, because their values are padded with NA.
+kept_rows <- function(absent, na.action) {
+  rows <- seq_along(absent)
+  if (!any(absent)) return(rows)
+  out <- match.fun(na.action)(data.frame(row = ifelse(absent, NA, rows)))
+  if (nrow(out) == length(rows) || inherits(attr(out, "na.action"), "exclude")) rows else out$row
 }
 
 # Success probability and its complement, each computed without cancellation

@@ -95,7 +95,7 @@ count_law <- function(object, newdata = NULL, offset = NULL, mean = TRUE) {
     }
     disp <- count_dispersion(object$family, eta.phi, unname(object$coefficients$shape), n)
     phi <- disp$phi
-    beta <- rep_len(disp$beta, n)
+    beta <- rep_len(if (object$family == "LKD") object$beta else disp$beta, n)
     eta <- if (mean) new_mean_predictor(object, newdata, offset)
     eta.pi <- if (zi) as.vector(new_design(object$design$zero, newdata)$matrix %*% object$coefficients$zero)
   }

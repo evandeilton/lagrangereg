@@ -81,7 +81,8 @@ distribution in place of \eqn{\mu_i}{mu_i} for truncated observations.}
 \eqn{\mu_i}{mu_i}, \eqn{\phi_i}{phi_i} and \eqn{\pi_i}{pi_i}.}
 \item{truncated}{logical vector, \code{TRUE} for observations whose fitted
 distribution has a finite support.}
-\item{beta}{fitted shape: a scalar for \code{"LKD"}, a vector for \code{"NB1"}, 0
+\item{beta}{fitted shape: a scalar for \code{"LKD"} (0 when the solution of the full
+regime is that of the GPD on the wall), a vector for \code{"NB1"}, 0
 otherwise.}
 \item{linear.predictors}{\eqn{\log \mu_i}{log mu_i}, including the offset.}
 \item{logLik, AIC, BIC}{maximized log-likelihood and information criteria.}
@@ -185,6 +186,15 @@ dispersion within LKD as the case
 covariates in \code{formula.phi} is not nested in an LKD model, whose shape is
 constant.
 
+A submodel needs no constant. Without one, as in \code{formula.phi = ~ 0 + z}, its predictor
+is 0 where all its covariates are 0, which fixes \eqn{\phi = 1}{phi = 1} there for
+\code{"GPD"} and \code{"LKD"}, \eqn{\phi = 2}{phi = 2} for \code{"NB1"} and
+\eqn{\pi = 1/2}{pi = 1/2} for the inflation part. A single constant column
+\eqn{c}{c} gives the model of \code{~ 1} with the coefficient divided by \eqn{c}{c}. With
+\code{regime = "full"} and no combination of the dispersion columns that is positive in
+every row, the only admissible shape is \eqn{\beta = 0}{beta = 0} and the LKD fit is
+that of the GPD.
+
 With \code{formula.zi} the response follows the mixture (Lambert, 1992)
 \deqn{P(Y_i = y) = \pi_i I(y = 0) + (1 - \pi_i) P_i(y), \quad
   \mathrm{logit}(\pi_i) = v_i^\top \alpha,}{P(Y_i = y) = pi_i I(y = 0) + (1 - pi_i) P_i(y),  logit(pi_i) = v_i' alpha,}
@@ -228,8 +238,19 @@ these submodels fitted with the same data and settings:
 without inflation (when the constant is in the span of the covariates);
 \item the full regime, for \code{regime = "auto"} or \code{"truncated"} without \code{t.cap};
 \item GPD within LKD, NB1 within LKD with constant dispersion, and Poisson
-within all families.
+within GPD and LKD;
+\item Poisson as a limit of NB1, when the constant is in the span of the columns
+of the dispersion design, or when this design is a single column of one sign whose
+largest absolute value is at most 10 times the smallest.
 }
+The Poisson is not a member of the NB1 family, which has
+\eqn{\phi_i > 1}{phi_i > 1}. It is a limit of it if and only if some combination of
+the columns of the dispersion design is positive in every row, so that the predictor
+can go to \eqn{-\infty}{-Inf} in all of them. The predictor is bounded below by -300:
+when this combination varies much more across rows than in the case above,
+\eqn{\phi_i}{phi_i} stays above 1 in some rows, and the log-likelihood of the NB1 fit
+can be below that of the Poisson fit.
+
 In the truncated regime, support changes separate many local maxima in small
 samples. For total counts up to 1000, the search continues from the best point
 with starts one standard error away along the least determined direction and, for
@@ -251,6 +272,15 @@ estimate and no standard error. The probabilities and fitted means are those of
 the limit law. \code{logLik} is the log-likelihood at \code{eta.beta = 30}, slightly
 below the supremum, and the coefficients reproduce it only at full precision:
 rounded values of coefficients at a bound do not define the same law.
+
+With \code{t.cap} \eqn{= c}{= c} the truncated LKD also has a limit as
+\eqn{\beta \to 1}{beta -> 1} with
+\eqn{\lambda_i = \mu_i \{(1 - \beta) / \phi_i\}^{1/2}}{lambda_i = mu_i sqrt((1 - beta) / phi_i)}
+fixed: \eqn{P(y)} proportional to
+\eqn{\Gamma(\lambda_i + y) / \{\Gamma(\lambda_i) y!\}}{gamma(lambda_i + y) / (gamma(lambda_i) y!)},
+\eqn{y = 0, \dots, c}{y = 0, ..., c}. When \code{formula.phi} has no constant, the maximum
+of this law is one of the starting points. It is a supremum that is not attained: a fit
+that ends there has \code{eta.beta} near its bound 30 and a \code{logLik} slightly below it.
 
 In a zero-inflated truncated fit a covariate can separate zeros from the positive
 counts: all observations beyond the most extreme positive count are zeros. The

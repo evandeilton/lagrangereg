@@ -8,6 +8,15 @@
   A log-likelihood that increases up to `beta = 1` gives code 7.
 * Scores and Hessians of `lkdreg()` keep their accuracy at large means and as `beta`
   approaches 0; they are computed by the closed forms of 'lagrangedist'.
+* `formula.phi` needs no constant: a single column that is not 1, as in `~ 0 + x`, has its
+  own dispersion predictor in every family, and a constant column gives the model of `~ 1`
+  with the coefficient in the units of that column. Without a constant the truncated LKD
+  is also searched near `beta = 1`, where it is strongly overdispersed at `phi = 1`, and
+  with `t.cap` from its limit law as `beta` tends to 1. The NB1 then reaches the Poisson,
+  its limit, for a single column of one sign whose largest absolute value is at most 10
+  times the smallest; otherwise its log-likelihood can be below that of the Poisson.
+  With `regime = "full"` and no constant, the GPD and the LKD start inside their domain
+  along a combination of the dispersion columns that is positive in every row.
 * `qpdreg()`: quasi-Polya type II, quasi-binomial type II, beta-binomial and
   binomial regression for bounded counts.
 * `qpdreg()` reports the QPD-II solution with `r >= 0` where the link of `s` can
@@ -21,6 +30,7 @@
   probability one to the zeros beyond the most extreme positive count. Their search
   centers the columns of `formula`, each by its own mean; the coefficients are those
   of the covariates as given.
+* `qpdreg(link.s = "log")` accepts a `formula.s` without a constant, as in `~ 0 + x`.
 * `lagrangereg()`: common entry point for both, with `update()` support.
 * All submodels of a fit share one model frame: `subset` and `na.action`,
   including `na.exclude`, select the same rows for all of them.
@@ -32,7 +42,10 @@
   proved for constant submodels, `phi > 1` and `regime = "full"`; the result says
   which of these conditions a pair of fits does not meet.
 * `predict()` and `scoring.rules()` accept new data, with offsets, factor levels
-  and number of trials handled as in the fit.
+  and number of trials handled as in the fit. The `na.action` of `predict()` applies to
+  rows of new data with a missing covariate, the `NaN` of a transformation or a missing
+  number of trials: `na.omit` leaves them out, `na.fail` is an error, and `na.pass` and
+  `na.exclude` keep them, with `NA` where the value depends on what is missing.
 * The methods accept the standard arguments of the `lm` and `glm` methods, so that
   functions such as `car::linearHypothesis()` work; a misspelled argument and an
   invalid control value are errors.
