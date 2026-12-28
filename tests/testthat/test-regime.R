@@ -168,7 +168,8 @@ test_that("methods accept the standard arguments of their generics", {
   # Requests for results that are not available
   expect_error(predict(f, se.fit = TRUE), "not available")
   expect_error(predict(f, interval = "confidence"), "not available")
-  expect_identical(predict(f, newdata = rbind(d, NA), na.action = na.omit), predict(f, newdata = d))
+  # The matrix product of a design with one more row can differ in the last bit
+  expect_equal(predict(f, newdata = rbind(d, NA), na.action = na.omit), predict(f, newdata = d), tolerance = 1e-14)
   expect_error(summary(f, correlation = TRUE), "not available")
   expect_error(logLik(f, REML = TRUE), "not available")
   # Names close to an argument of the method
