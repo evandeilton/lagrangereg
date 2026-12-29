@@ -28,8 +28,10 @@
   `link.r = "identity"`, over the laws with `r < 0`. Maxima on a face are reported
   with `r > 0` for an identity link of `s` and with `r < 0` for these three links.
 * Zero-inflated truncated fits of `lkdreg()` are also started from laws that give
-  probability one to the zeros beyond the most extreme positive count. Their search
-  centers the columns of `formula`, each by its own mean; the coefficients are those
+  probability one to the zeros beyond the most extreme positive count.
+* The search of `lkdreg()` and `qpdreg()` centers covariates that are far from zero, such as a
+  date or a time stamp, in every submodel that contains the constant, and fits them as
+  accurately as centered ones. Estimates, standard errors and Hessian are those
   of the covariates as given.
 * `formula.zi` with covariates is also started from an inflation probability that changes from zero to one at the
   most extreme covariate value with a positive count, where zeros share it. Values of a covariate that differ only

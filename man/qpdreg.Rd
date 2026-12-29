@@ -87,7 +87,8 @@ rows without trials.}
 \code{\link[=lagrangereg.control]{lagrangereg.control()}}.}
 \item{wald}{list used for the covariance matrix: \code{code}, logical vectors
 \code{affected} (parameters with undefined standard error) and \code{dropped}
-(parameters held fixed in the inversion), and \code{wall.curvature} (matrix, or
+(parameters held fixed in the inversion), \code{wall.curvature} (matrix, or
+\code{NULL}) and \code{search} (the solution and its information in centered covariates, or
 \code{NULL}).}
 \item{y, size, X, Z.s, offset}{successes, trials, design matrices and
 offset.}
@@ -257,6 +258,12 @@ As in \code{\link[stats:glm]{stats::glm()}}, data-dependent bases such as \code{
 Each design matrix must be finite and of full column rank in the rows with
 trials. A column that is a linear combination of others gives an error with its
 name, where \code{\link[stats:glm]{stats::glm()}} reports an \code{NA} coefficient.
+
+In each submodel whose design contains the constant, the search centers the covariates
+whose mean is more than 10 standard deviations from zero, such as a date or a time
+stamp. A column that is then almost a combination of the others is replaced in the
+search by its residual on them. The coefficients, the Hessian and the covariance matrix
+are returned for the covariates as given.
 
 Predictors of \eqn{s}{s} and \eqn{r}{r} on a log-type link are restricted to
 \eqn{[-10^5, 30]}{[-1e5, 30]}. There is no zero inflation.

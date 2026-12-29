@@ -182,13 +182,16 @@
 #' and the coefficients and `mu` have no interpretation as in a regular fit. The mean
 #' coefficients have no Wald standard error; at a support change no parameter has one.
 #'
-#' A zero-inflated GPD or LKD fit with `regime = "auto"` or `"truncated"`, without
-#' `t.cap` and with the constant in the mean submodel, is searched with the columns of
-#' the design of `formula` centered, each by its own mean, and the coefficients are
-#' returned for the covariates as given. An interaction or a power is a column of its
-#' own, and the covariates of `formula.phi` and `formula.zi` are not centered. The
-#' solution found can therefore depend on the origin of a covariate that enters in one of
-#' these ways.
+#' In each submodel whose design contains the constant, the search centers the covariates
+#' whose mean is more than 10 standard deviations from zero, such as a date or a time
+#' stamp, which are then fitted as accurately as centered ones. In a zero-inflated GPD or
+#' LKD fit with `regime = "auto"` or `"truncated"` and without `t.cap`, it centers every
+#' covariate of `formula`. The coefficients, the Hessian and the covariance matrix are
+#' returned for the covariates as given. A column that is
+#' then almost a combination of the others, such as the interaction of a factor with a
+#' date, is replaced in the search by its residual on them. Where the log-likelihood has
+#' several local maxima, or the search does not finish, the solution found can still
+#' change with the rounding of the covariates.
 #'
 #' The predictors are restricted to \eqn{[-300, 30]}{[-300, 30]} for
 #' \eqn{\log \mu}{log mu} and for the NB1 dispersion, \eqn{[-30, 30]}{[-30, 30]}
@@ -291,7 +294,8 @@
 #'   `affected` (parameters with undefined standard error) and `dropped`
 #'   (parameters held fixed in the inversion), `wall.curvature` (matrix, or
 #'   `NULL`) and `free` (basis of the directions tangent to the active predictor
-#'   bounds, for the zero-inflated truncated fits in centered covariates, or `NULL`).}
+#'   bounds, for the zero-inflated truncated fits in centered covariates, or `NULL`) and
+#'   `search` (the solution and its information in centered covariates, or `NULL`).}
 #' \item{y, X, Z.phi, V.zi, offset}{response, design matrices and offset.}
 #' \item{terms, formula, formula.phi, formula.zi, model}{terms of the mean
 #'   submodel, formulas, and model frame with the variables of all submodels.}
@@ -451,21 +455,41 @@ lkdreg <- function(formula,
     stop("The response has counts above `t.cap`, which have probability zero.", call. = FALSE)
   }
 
-  # In a zero-inflated truncated fit a combination of the covariates can separate zeros from the positive counts,
-  # and the predictors then change by hundreds between observations. All the fits of the search use centered
-  # columns of X, and the solution is written in the coefficients of the design D of the user.
-  D <- X
+  # The search centers far covariates: their origin does not affect its conditioning. The solution is written in the
+  # coefficients of the designs as given.
+  given <- list(X = X, Z.phi = Z_phi, V.zi = V_zi)
+  bases <- list(X = search_basis(X), Z.phi = if (family != "Poisson") search_basis(Z_phi),
+                V.zi = if (has_zi) search_basis(V_zi))
+  moved <- !all(vapply(bases, is.null, NA))
+  # Models whose engine centers the mean design
+  splits <- has_zi && family %in% c("GPD", "LKD") && regime != "full" && is.null(t.cap)
+  if (splits && moved) bases["X"] <- list(search_basis(X, far = 0.0))
+  X <- search_design(X, bases$X)
+  Z_phi <- search_design(Z_phi, bases$Z.phi)
+  V_zi <- search_design(V_zi, bases$V.zi)
   const_x <- constant_coef(X)
+
+  # In a zero-inflated truncated fit a combination of the covariates can separate zeros from the positive counts,
+  # and the predictors then change by hundreds between observations. The engine centers the design D itself, and keeps
+  # the solution on its side of the support changes at the rounded predictors of D as well.
+  D <- given$X
   origin <- NULL
   separated <- list()
-  if (has_zi && family %in% c("GPD", "LKD") && regime != "full" && is.null(t.cap) && !is.null(const_x)) {
-    origin <- centering(X, const_x)
+  if (splits && !is.null(const_x)) {
+    origin <- centering(D, if (moved) constant_near(D) else const_x)
     if (!is.null(origin)) {
-      X <- sweep(X, 2L, origin$center)
+      if (!moved) X <- sweep(X, 2L, origin$center)
+      # Very far from the origin this rounding would move the solution: D is then the design of the search
+      if (moved && (any(abs(origin$center) > 1e6 * apply(X, 2L, sd)) ||
+                    any(bases$X$A != diag(px) - tcrossprod(origin$unit, origin$center)))) {
+        D <- X
+        origin <- list(center = numeric(px), unit = const_x)
+      }
       const_x <- origin$unit
     }
     separated <- separation_starts(y, X, off, const_x)
   }
+  in_given <- !is.null(origin) && any(origin$center != 0.0)
 
   # Poisson regression and the Pearson dispersion supply the starting values
   pois_fit <- glm.fit(X, y, offset = off, family = poisson())
@@ -974,49 +998,56 @@ lkdreg <- function(formula,
   fit <- solve_model(list(fam = family, z = family != "Poisson" && !(pphi == 1L && all(Z_phi == 1.0)),
                           v = if (!has_zi) 0L else if (pv == 1L && all(V_zi == 1.0)) 1L else 2L,
                           regime = regime))
-  if (!is.null(origin)) {
+  if (!moved && !is.null(origin)) {
     fit$par <- fit$reported
     X <- D
   }
-
-  if (!has_zi) {
-    par_hat <- as.vector(fit$par)
-    gamma_hat <- par_hat[seq_len(px)]
-    names(gamma_hat) <- colnames(X)
-    delta_hat <- if (family == "Poisson") numeric(0) else {
-      d <- par_hat[(px + 1L):(px + pphi)]
-      names(d) <- colnames(Z_phi)
-      d
-    }
-    shape_hat <- if (family == "LKD") c(eta.beta = par_hat[px + pphi + 1L]) else numeric(0)
-    alpha_hat <- numeric(0)
-    pi_vec <- rep(0.0, n)
-  } else {
-    par_hat <- as.vector(fit$par)
-    cpar_hat <- as.vector(fit$count.par)
-    gamma_hat <- cpar_hat[seq_len(px)]
-    names(gamma_hat) <- colnames(X)
-    delta_hat <- if (family == "Poisson") numeric(0) else {
-      d <- cpar_hat[(px + 1L):(px + pphi)]
-      names(d) <- colnames(Z_phi)
-      d
-    }
-    shape_hat <- if (family == "LKD") c(eta.beta = cpar_hat[px + pphi + 1L]) else numeric(0)
-    alpha_hat <- as.vector(fit$alpha)
-    names(alpha_hat) <- colnames(V_zi)
-    pi_vec <- plogis(as.vector(V_zi %*% alpha_hat))
-  }
-
-  eta_mu <- as.vector(X %*% gamma_hat + off)
+  # Predictors in the search coordinates, where the log-likelihood is evaluated
+  par_hat <- as.vector(fit$par)
+  at <- list(X = seq_len(px), Z.phi = if (family != "Poisson") px + seq_len(pphi),
+             V.zi = length(par_hat) - pv + seq_len(pv))
+  eta_mu <- as.vector(X %*% par_hat[at$X] + off)
   mu_hat <- exp(eta_mu)
-  eta_phi <- if (family != "Poisson") as.vector(Z_phi %*% delta_hat)
+  eta_phi <- if (family != "Poisson") as.vector(Z_phi %*% par_hat[at$Z.phi])
+  shape_hat <- if (family == "LKD") c(eta.beta = par_hat[px + pphi + 1L]) else numeric(0)
+  pi_vec <- if (has_zi) plogis(as.vector(V_zi %*% par_hat[at$V.zi])) else rep(0.0, n)
   disp <- count_dispersion(family, eta_phi, unname(shape_hat), n)
   phi_vec <- disp$phi
   beta_hat <- if (isTRUE(fit$gpd)) 0.0 else disp$beta
 
   # Mean of the response under the fitted distribution, with truncation and zero inflation
-  outside <- outside_wall(family, regime, Z_phi, delta_hat, shape_hat)
+  outside <- outside_wall(family, regime, Z_phi, par_hat[at$Z.phi], shape_hat)
   law <- count_moments(family, regime, t.cap, mu_hat, phi_vec, beta_hat, pi_vec, outside)
+
+  # The solution in the coefficients of the designs as given
+  basis <- joint_basis(bases, at, length(par_hat))
+  searched <- NULL
+  if (!is.null(basis)) {
+    found <- fit
+    if (in_given) {
+      # The engine wrote the mean submodel in the coefficients as given: back to the search coordinates
+      e <- zilkd_fit_cpp(par_hat[-at$V.zi], par_hat[at$V.zi], y, X, Z_phi, V_zi, off, switch(family, GPD = 1L, LKD = 3L),
+                         switch(regime, auto = 0L, truncated = 2L), cap, 0L, control$reltol, control$gradtol, 0L, FALSE)
+      mean_basis <- joint_basis(bases["X"], at, length(par_hat))
+      if (isTRUE(e$valid)) {
+        found[c("ll", "grad", "hess")] <- e[c("ll", "grad", "hess")]
+      } else {
+        found$hess <- crossprod(mean_basis$A, fit$hess %*% mean_basis$A)
+      }
+      if (length(fit$free)) found$free <- mean_basis$inverse %*% fit$free
+    }
+    fit <- given_fit(found, basis)
+    # These coefficients are on the same side of the support changes as the search
+    if (in_given) fit$par[at$X] <- found$reported[at$X]
+    searched <- search_record(found, bases, basis)
+  }
+  X <- given$X
+  Z_phi <- given$Z.phi
+  V_zi <- given$V.zi
+  par_hat <- as.vector(fit$par)
+  gamma_hat <- stats::setNames(par_hat[at$X], colnames(X))
+  delta_hat <- if (family == "Poisson") numeric(0) else stats::setNames(par_hat[at$Z.phi], colnames(Z_phi))
+  alpha_hat <- if (has_zi) stats::setNames(par_hat[at$V.zi], colnames(V_zi)) else numeric(0)
 
   par_names <- c(colnames(X),
                  if (length(delta_hat)) paste0("phi:", names(delta_hat)),
@@ -1026,6 +1057,7 @@ lkdreg <- function(formula,
   hess <- fit$hess
   rownames(hess) <- colnames(hess) <- par_names
   wald <- wald_info(fit)
+  wald$search <- searched
   warn_not_converged(fit)
 
   ll <- as.double(fit$ll)

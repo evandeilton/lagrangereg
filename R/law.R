@@ -283,9 +283,10 @@ expected_information <- function(object) {
 
 # Covariance matrix of the estimates of a fit
 covariance <- function(object, type) {
-  switch(type,
-    observed = wald_vcov(-object$hessian, object$wald),
-    expected = wald_vcov(expected_information(object), object$wald),
-    sandwich = wald_vcov(-object$hessian, object$wald, crossprod(score_contributions(object)))
-  )
+  s <- search_form(object)
+  given_vcov(switch(type,
+    observed = wald_vcov(-s$hessian, s$wald),
+    expected = wald_vcov(expected_information(s), s$wald),
+    sandwich = wald_vcov(-s$hessian, s$wald, crossprod(score_contributions(s)))
+  ), object)
 }

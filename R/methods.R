@@ -804,6 +804,8 @@ local.influence.lagrangereg <- function(object, type = c("case.weight"), ...) {
     warning("Local influence assumes an interior maximum; the fit has convergence code ",
             object$convergence, ".", call. = FALSE)
   }
+  # The measures do not depend on the coordinates of the parameters
+  object <- search_form(object)
   if (object$model.type == "bounded") {
     code <- bounded_codes(object)
     return(qpd2_local_influence_cpp(

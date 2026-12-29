@@ -147,6 +147,12 @@
 #' trials. A column that is a linear combination of others gives an error with its
 #' name, where [stats::glm()] reports an `NA` coefficient.
 #'
+#' In each submodel whose design contains the constant, the search centers the covariates
+#' whose mean is more than 10 standard deviations from zero, such as a date or a time
+#' stamp. A column that is then almost a combination of the others is replaced in the
+#' search by its residual on them. The coefficients, the Hessian and the covariance matrix
+#' are returned for the covariates as given.
+#'
 #' Predictors of \eqn{s}{s} and \eqn{r}{r} on a log-type link are restricted to
 #' \eqn{[-10^5, 30]}{[-1e5, 30]}. There is no zero inflation.
 #'
@@ -204,7 +210,8 @@
 #'   [lagrangereg.control()].}
 #' \item{wald}{list used for the covariance matrix: `code`, logical vectors
 #'   `affected` (parameters with undefined standard error) and `dropped`
-#'   (parameters held fixed in the inversion), and `wall.curvature` (matrix, or
+#'   (parameters held fixed in the inversion), `wall.curvature` (matrix, or
+#'   `NULL`) and `search` (the solution and its information in centered covariates, or
 #'   `NULL`).}
 #' \item{y, size, X, Z.s, offset}{successes, trials, design matrices and
 #'   offset.}
@@ -344,6 +351,14 @@ qpdreg <- function(formula,
   if (!any(has_trials)) stop("All observations have zero trials.")
   check_design(X, "formula", has_trials)
   check_design(Z_s, "formula.s", has_trials)
+
+  # The search centers far covariates: their origin does not affect its conditioning. The solution is written in the
+  # coefficients of the designs as given.
+  given <- list(X = X, Z.s = Z_s)
+  bases <- list(X = search_basis(X, has_trials),
+                Z.s = if (family %in% c("QBD2", "QPD2")) search_basis(Z_s, has_trials))
+  X <- search_design(X, bases$X)
+  Z_s <- search_design(Z_s, bases$Z.s)
 
   link_code <- switch(link, logit = 0L, probit = 1L, cloglog = 2L, cauchit = 3L)
   link_s_code <- switch(link.s, softmin = 0L, poly = 1L, identity = 2L, log = 3L)
@@ -741,34 +756,35 @@ qpdreg <- function(formula,
   found <- fit_mean(X, link.r)
   fit <- found$fit
 
+  # Predictors in the search coordinates, where the log-likelihood is evaluated
   par_hat <- as.vector(fit$par)
-  beta_hat <- par_hat[seq_len(px)]
-  names(beta_hat) <- colnames(X)
-
-  eta1 <- as.vector(X %*% beta_hat + off)
+  has_s <- family %in% c("QBD2", "QPD2")
+  at <- list(X = seq_len(px), Z.s = if (has_s) px + seq_len(ps))
+  eta1 <- as.vector(X %*% par_hat[at$X] + off)
   prob <- mean_prob(eta1, link)
   p_hat <- prob$p
-  q_hat <- prob$q
-
-  delta_hat <- numeric(0)
-  r_par_hat <- numeric(0)
-  s_vec <- rep(0.0, m)
-  r_vec <- rep(0.0, m)
-
-  if (family %in% c("QBD2", "QPD2")) {
-    delta_hat <- par_hat[(px + 1L):(px + ps)]
-    names(delta_hat) <- colnames(Z_s)
-    eta2 <- as.vector(Z_s %*% delta_hat)
-    s_vec <- dispersion_s(eta2, p_hat, q_hat, size, link.s, tau)
+  s_vec <- if (has_s) {
+    dispersion_s(as.vector(Z_s %*% par_hat[at$Z.s]), p_hat, prob$q, size, link.s, tau)
+  } else {
+    rep(0.0, m)
   }
   s_vec[!has_trials] <- 0.0
-  if (family == "BetaBinomial") {
-    r_par_hat <- c("(r)" = par_hat[px + 1L])
-    r_vec <- rep(exp(par_hat[px + 1L]), m)
-  } else if (family == "QPD2") {
-    r_par_hat <- c("(r)" = par_hat[px + ps + 1L])
-    r_vec <- rep(if (link.r == "identity") par_hat[px + ps + 1L] else exp(par_hat[px + ps + 1L]), m)
+  r_par_hat <- if (family %in% c("BetaBinomial", "QPD2")) c("(r)" = par_hat[length(par_hat)]) else numeric(0)
+  r_vec <- rep(if (!length(r_par_hat)) 0.0 else if (family == "QPD2" && link.r == "identity") r_par_hat[[1L]] else
+    exp(r_par_hat[[1L]]), m)
+
+  # The solution in the coefficients of the designs as given
+  basis <- joint_basis(bases, at, length(par_hat))
+  searched <- NULL
+  if (!is.null(basis)) {
+    searched <- search_record(fit, bases, basis)
+    fit <- given_fit(fit, basis)
   }
+  X <- given$X
+  Z_s <- given$Z.s
+  par_hat <- as.vector(fit$par)
+  beta_hat <- stats::setNames(par_hat[at$X], colnames(X))
+  delta_hat <- if (has_s) stats::setNames(par_hat[at$Z.s], colnames(Z_s)) else numeric(0)
 
   par_names <- c(colnames(X),
                  if (length(delta_hat)) paste0("s:", names(delta_hat)),
@@ -781,6 +797,7 @@ qpdreg <- function(formula,
   has_fisher <- nrow(fisher) == length(par_hat)
   if (has_fisher) rownames(fisher) <- colnames(fisher) <- par_names
   wald <- wald_info(fit)
+  wald$search <- searched
   warn_not_converged(fit)
 
   ll <- as.double(fit$ll)

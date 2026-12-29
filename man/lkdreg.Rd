@@ -97,7 +97,8 @@ bound (code 7): the fit is that of the limiting law, such as the GPD when
 \code{affected} (parameters with undefined standard error) and \code{dropped}
 (parameters held fixed in the inversion), \code{wall.curvature} (matrix, or
 \code{NULL}) and \code{free} (basis of the directions tangent to the active predictor
-bounds, for the zero-inflated truncated fits in centered covariates, or \code{NULL}).}
+bounds, for the zero-inflated truncated fits in centered covariates, or \code{NULL}) and
+\code{search} (the solution and its information in centered covariates, or \code{NULL}).}
 \item{y, X, Z.phi, V.zi, offset}{response, design matrices and offset.}
 \item{terms, formula, formula.phi, formula.zi, model}{terms of the mean
 submodel, formulas, and model frame with the variables of all submodels.}
@@ -299,13 +300,16 @@ distribution puts nearly all its probability on a single count at most observati
 and the coefficients and \code{mu} have no interpretation as in a regular fit. The mean
 coefficients have no Wald standard error; at a support change no parameter has one.
 
-A zero-inflated GPD or LKD fit with \code{regime = "auto"} or \code{"truncated"}, without
-\code{t.cap} and with the constant in the mean submodel, is searched with the columns of
-the design of \code{formula} centered, each by its own mean, and the coefficients are
-returned for the covariates as given. An interaction or a power is a column of its
-own, and the covariates of \code{formula.phi} and \code{formula.zi} are not centered. The
-solution found can therefore depend on the origin of a covariate that enters in one of
-these ways.
+In each submodel whose design contains the constant, the search centers the covariates
+whose mean is more than 10 standard deviations from zero, such as a date or a time
+stamp, which are then fitted as accurately as centered ones. In a zero-inflated GPD or
+LKD fit with \code{regime = "auto"} or \code{"truncated"} and without \code{t.cap}, it centers every
+covariate of \code{formula}. The coefficients, the Hessian and the covariance matrix are
+returned for the covariates as given. A column that is
+then almost a combination of the others, such as the interaction of a factor with a
+date, is replaced in the search by its residual on them. Where the log-likelihood has
+several local maxima, or the search does not finish, the solution found can still
+change with the rounding of the covariates.
 
 The predictors are restricted to \eqn{[-300, 30]}{[-300, 30]} for
 \eqn{\log \mu}{log mu} and for the NB1 dispersion, \eqn{[-30, 30]}{[-30, 30]}
