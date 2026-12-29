@@ -110,6 +110,13 @@
 #'   \item For [lkdreg()] models with `regime = "full"`, rows with
 #'     \eqn{\phi(1 - \beta) < 1}{phi (1 - beta) < 1} have no distribution:
 #'     `"response"` and `"mean"` are `NA`, with a warning.
+#'   \item For an NB1 fit without a constant in the dispersion design that is at its
+#'     Poisson limit (`at.bound = TRUE` and \eqn{\phi = 1}{phi = 1} in every row, see
+#'     [lkdreg()]), the dispersion of a new row is also a limit: 1 where the predictor
+#'     given by the returned coefficients is negative, 2 where it is 0 and `Inf` where
+#'     it is positive. In rows of the last kind the law tends to a point mass at 0,
+#'     whose mean is not \eqn{\mu}{mu}: `"response"` and `"mean"` are `NA`, with a
+#'     warning.
 #' }
 #'
 #' @section Residuals:
@@ -364,7 +371,8 @@ predict.lagrangereg <- function(object, newdata = NULL,
     stop("`size` applies to qpdreg() models only.", call. = FALSE)
   }
   if (!bounded) {
-    law <- count_law(object, newdata, offset, mean = !type %in% c("dispersion", "shape", "zero"))
+    law <- count_law(object, newdata, offset, mean = !type %in% c("dispersion", "shape", "zero"),
+                     moments = type %in% c("response", "mean"))
     return(pad(switch(type,
       response = law$mean, mean = law$count.mean, mu = , nominal = law$mu,
       dispersion = law$phi, shape = law$beta, zero = law$pi, link = law$eta

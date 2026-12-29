@@ -12,9 +12,10 @@
   own dispersion predictor in every family, and a constant column gives the model of `~ 1`
   with the coefficient in the units of that column. Without a constant the truncated LKD
   is also searched near `beta = 1`, where it is strongly overdispersed at `phi = 1`, and
-  with `t.cap` from its limit law as `beta` tends to 1. The NB1 then reaches the Poisson,
-  its limit, for a single column of one sign whose largest absolute value is at most 10
-  times the smallest; otherwise its log-likelihood can be below that of the Poisson.
+  with `t.cap` from its limit law as `beta` tends to 1. The log-likelihood of the NB1 is
+  not below that of the Poisson, its limit, when some combination of the dispersion
+  columns is positive in every row, beyond rounding error; a fit that ends at this
+  limit has code 7, `phi = 1` and the standard errors of the Poisson fit.
   With `regime = "full"` and no constant, the GPD and the LKD start inside their domain
   along a combination of the dispersion columns that is positive in every row.
 * `qpdreg()`: quasi-Polya type II, quasi-binomial type II, beta-binomial and

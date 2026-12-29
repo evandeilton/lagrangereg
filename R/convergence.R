@@ -196,6 +196,7 @@ verified <- function(fits) {
 # onward: a function that returns further starts around the best fit, for likelihoods with many local
 # maxima; they are run again around each better one.
 best_fit <- function(starts, nested, run, screen = 0L, quick = FALSE, onward = NULL) {
+  late <- list()
   at <- lapply(nested, run, maxit = 0L)
   ll <- vapply(at, function(f) if (isTRUE(f$valid)) f$ll else -Inf, 0)
   # 0 is the supremum of the log-likelihood of counts: nothing is left to gain
@@ -229,8 +230,12 @@ best_fit <- function(starts, nested, run, screen = 0L, quick = FALSE, onward = N
       seen <- c(seen, fits[[k]]$ll)
       fits[[k]] <- run(as.vector(fits[[k]]$par), warm = TRUE, known = verified(fits))
     }
-    # An unfinished screening run is not a solution
-    fits <- Filter(function(f) f$convergence != 1L || length(fits) == 1L, fits)
+    # An unfinished screening run is not a solution, unless it is all there is
+    if (length(fits) > 1L) {
+      done <- vapply(fits, function(f) f$convergence != 1L, NA)
+      late <- fits[!done]
+      fits <- fits[done]
+    }
   } else {
     fits <- lapply(starts, run)
   }
@@ -245,7 +250,7 @@ best_fit <- function(starts, nested, run, screen = 0L, quick = FALSE, onward = N
       }
     }
   }
-  best <- pick_fit(fits)
+  best <- pick_fit(if (length(fits)) fits else late)
   # For large totals only a kink, where local maxima are common, is worth more starts. Each of the two
   # runs takes at most the iterations already spent: the search is at most three times as long.
   if (quick && !identical(as.integer(best$convergence), 5L)) onward <- NULL
@@ -522,16 +527,47 @@ constant_coef <- function(M) {
   if (max(abs(M %*% b - 1.0)) < 1e-8) unname(b) else NULL
 }
 
-# Coefficients v with min(Z v) = 1, or NULL when no combination of the columns is positive in every row. With the
-# rows a_i scaled to unit length, let q = sum(l_i a_i), l >= 0, minimize |q|^2 + (1 - sum(l))^2. Optimality gives
-# a_i q >= 1 - sum(l) for every row, so q is such a combination unless sum(l) = 1 and q = 0, which is the case
-# where none exists (Gordan's theorem).
+# Coefficients v with min(Z v) = 1, or NULL when no combination of the columns is positive in every row up to rounding.
+# While the margin is too small for hull_point(), the space is stretched along its solution. Z v proves what is returned.
 positive_direction <- function(Z) {
+  if (any(rowSums(abs(Z)) == 0.0)) return(NULL)
   unit <- apply(abs(Z), 2L, max)
+  valid <- function(v) {
+    low <- as.vector(Z %*% v)
+    # Positive beyond the rounding error of the sum
+    if (all(is.finite(low)) && all(low > 1e-13 * as.vector(abs(Z) %*% abs(v)))) {
+      v <- v / min(low)
+      if (all(is.finite(v))) v
+    }
+  }
   A <- sweep(Z, 2L, unit, "/")
-  size <- sqrt(rowSums(A^2))
-  if (any(size == 0.0)) return(NULL)
-  A <- unname(rbind(t(unique(A / size)), 1.0))
+  M <- diag(ncol(Z))
+  for (k in 1:8) {
+    S <- A %*% M
+    # Where no combination exists, q is rounding noise and stretching along it can take a row to 0
+    if (!all(is.finite(S)) || any(rowSums(abs(S)) == 0.0)) break
+    q <- hull_point(S)
+    v <- valid(as.vector(M %*% q) / unit)
+    # A column of one sign is such a combination too, found directly when its values differ by many orders of magnitude
+    if (k == 1L) for (j in seq_len(ncol(Z))) {
+      if (is.null(v)) v <- valid(replace(numeric(ncol(Z)), j, sign(Z[1L, j]) / unit[j]))
+    }
+    if (!is.null(v)) return(v)
+    size <- sqrt(sum(q^2))
+    if (!is.finite(size) || size == 0.0) break
+    M <- M + 999.0 * (M %*% q) %*% t(q) / size^2
+  }
+  NULL
+}
+
+# With unit rows a_i of Z, the q = sum(l_i a_i), l >= 0, that minimizes |q|^2 + (1 - sum(l))^2. At this point
+# a_i q >= 1 - sum(l), which is 0 only where no combination is positive in every row (Gordan's theorem).
+hull_point <- function(Z) {
+  # The squares of the entries of a very small row would underflow
+  big <- apply(abs(Z), 1L, max)
+  tiny <- big < 1e-100
+  Z[tiny, ] <- Z[tiny, , drop = FALSE] / big[tiny]
+  A <- unname(rbind(t(unique(Z / sqrt(rowSums(Z^2)))), 1.0))
   b <- c(numeric(ncol(Z)), 1.0)
   # Nonnegative least squares by active sets (Lawson and Hanson)
   l <- numeric(ncol(A))
@@ -556,10 +592,7 @@ positive_direction <- function(Z) {
     }
     if (length(on)) l[on] <- s
   }
-  v <- as.vector(A[-nrow(A), , drop = FALSE] %*% l) / unit
-  low <- min(Z %*% v)
-  # The gap 1 - sum(l) is at rounding level when the combination does not exist
-  if (1.0 - sum(l) < 1e-10 || !is.finite(low) || low <= 0.0) NULL else v / low
+  as.vector(A[-nrow(A), , drop = FALSE] %*% l)
 }
 
 # Control list updated with the control arguments given in `...`; other arguments are an error

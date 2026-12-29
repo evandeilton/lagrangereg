@@ -239,17 +239,22 @@ without inflation (when the constant is in the span of the covariates);
 \item the full regime, for \code{regime = "auto"} or \code{"truncated"} without \code{t.cap};
 \item GPD within LKD, NB1 within LKD with constant dispersion, and Poisson
 within GPD and LKD;
-\item Poisson as a limit of NB1, when the constant is in the span of the columns
-of the dispersion design, or when this design is a single column of one sign whose
-largest absolute value is at most 10 times the smallest.
+\item Poisson as a limit of NB1, when some combination of the columns of the
+dispersion design is positive in every row, as with a constant in their span.
 }
 The Poisson is not a member of the NB1 family, which has
-\eqn{\phi_i > 1}{phi_i > 1}. It is a limit of it if and only if some combination of
-the columns of the dispersion design is positive in every row, so that the predictor
-can go to \eqn{-\infty}{-Inf} in all of them. The predictor is bounded below by -300:
-when this combination varies much more across rows than in the case above,
-\eqn{\phi_i}{phi_i} stays above 1 in some rows, and the log-likelihood of the NB1 fit
-can be below that of the Poisson fit.
+\eqn{\phi_i > 1}{phi_i > 1}. It is a limit of it if and only if such a combination
+exists, so that the predictor can go to \eqn{-\infty}{-Inf} in every row. The
+search for it is numerical: a combination counts as positive when its value in every
+row is above the rounding error of the sum, 1e-13 of the total size of its terms.
+When no NB1 law found has a larger log-likelihood than this limit, the convergence
+code is 7, or 1 or 3 when it is that of the Poisson fit, and
+\eqn{\phi_i}{phi_i} is 1 in every row up to rounding: \code{logLik}, the fitted means
+and the standard errors of the other submodels are those of the Poisson fit, and the
+dispersion coefficients have no finite estimate and no standard error. Those returned
+only give the direction in which the predictor goes to \eqn{-\infty}{-Inf}. When no
+such combination exists, the log-likelihood of the NB1 fit can be below that of the
+Poisson fit.
 
 In the truncated regime, support changes separate many local maxima in small
 samples. For total counts up to 1000, the search continues from the best point
@@ -305,7 +310,11 @@ these ways.
 The predictors are restricted to \eqn{[-300, 30]}{[-300, 30]} for
 \eqn{\log \mu}{log mu} and for the NB1 dispersion, \eqn{[-30, 30]}{[-30, 30]}
 for \eqn{\log \phi}{log phi} and \code{eta.beta}, and \eqn{[-10^5, 10^5]}{[-1e5, 1e5]}
-for the inflation part.
+for the inflation part. An NB1 predictor below about -37 gives
+\eqn{\phi = 1}{phi = 1} in double precision. When the dispersion design has no
+constant, the largest log-likelihood can need such values in some rows and predictors
+below -300 in others: the search then goes on below -300 if the fit is at this bound
+or not above the Poisson limit, or if a submodel has its maximum there.
 
 With \code{regime = "auto"} an observation has the truncated distribution exactly
 when \eqn{\phi < \phi_{\min}(\beta)}{phi < phi_min(beta)}, and a count

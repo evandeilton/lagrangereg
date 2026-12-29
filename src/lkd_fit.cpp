@@ -45,13 +45,15 @@ struct LKDData {
   // Last count of each observation in place of the end of its support, where positive
   const std::vector<int>* caps = nullptr;
   const Centering* centering = nullptr;  // set when X is a centered design
+  // Lower bound of the NB1 dispersion predictor. The law is the Poisson in double precision far above it
+  double nb1_low = -kFarEta;
 
   bool has_phi() const { return model >= 1; }
   bool has_beta() const { return model == 3; }
   // Only these models can reach phi (1 - beta) = 1 in the non-truncated domain
   bool has_walls() const { return regime == 1 && (model == 1 || model == 3); }
   arma::uword pz() const { return has_phi() ? Z.n_cols : 0; }
-  double phi_low() const { return model == 2 ? -kFarEta : -kMaxEta; }
+  double phi_low() const { return model == 2 ? nb1_low : -kMaxEta; }
   // Poisson and NB1 have b = 0, so only a user cap truncates them
   bool fixed_b() const { return model == 0 || model == 2; }
   // Truncated mass function, by the exact sign of b
@@ -847,14 +849,17 @@ List lkd_fit_cpp(const arma::vec& par_init,
                  double gradtol,
                  bool trace,
                  double limit = -1e300,
-                 double known = -1e300) {
+                 double known = -1e300,
+                 double nb1_low = -300.0) {
   const lagrangedist::detail::InterruptScope scope;
   const arma::vec w(y.n_elem, arma::fill::ones);
-  const LKDData D{y, X, Z_phi, nullptr, offset, w, model_code, regime_code, t_cap};
+  LKDData D{y, X, Z_phi, nullptr, offset, w, model_code, regime_code, t_cap};
+  D.nb1_low = nb1_low;
   const arma::vec scale = par_scale(D);
   const arma::mat Xs = X.each_row() / ltr::column_scale(X).t();
   const arma::mat Zs = Z_phi.each_row() / ltr::column_scale(Z_phi).t();
-  const LKDData S{y, Xs, Zs, nullptr, offset, w, model_code, regime_code, t_cap};
+  LKDData S{y, Xs, Zs, nullptr, offset, w, model_code, regime_code, t_cap};
+  S.nb1_low = nb1_low;
   ltr::Options opt = lkd_options(S, maxit, reltol, gradtol, trace);
   opt.known = known;
   ltr::Fit f = fit_lkd(par_init % scale, S, opt,
@@ -900,11 +905,13 @@ List zilkd_fit_cpp(const arma::vec& count_par_init,
                    int em_iter,
                    bool trace,
                    Rcpp::Nullable<Rcpp::NumericVector> center = R_NilValue,
-                   Rcpp::Nullable<Rcpp::NumericVector> unit = R_NilValue) {
+                   Rcpp::Nullable<Rcpp::NumericVector> unit = R_NilValue,
+                   double nb1_low = -300.0) {
   const lagrangedist::detail::InterruptScope scope;
   const arma::uword nc = count_par_init.n_elem, pv = V_zi.n_cols;
   const arma::vec w(y.n_elem, arma::fill::ones);
-  const LKDData D{y, X, Z_phi, &V_zi, offset, w, model_code, regime_code, t_cap};
+  LKDData D{y, X, Z_phi, &V_zi, offset, w, model_code, regime_code, t_cap};
+  D.nb1_low = nb1_low;
   const arma::vec scale = par_scale(D);
   arma::mat Xs = X.each_row() / ltr::column_scale(X).t();
   const arma::mat Zs = Z_phi.each_row() / ltr::column_scale(Z_phi).t();
@@ -919,7 +926,8 @@ List zilkd_fit_cpp(const arma::vec& count_par_init,
     Xs = Xc.each_row() / ltr::column_scale(Xc).t();
     par.head(X.n_cols) = count_par_init.head(X.n_cols) % ltr::column_scale(Xc);
   }
-  const LKDData S{y, Xs, Zs, &Vs, offset, w, model_code, regime_code, t_cap, nullptr, centered};
+  LKDData S{y, Xs, Zs, &Vs, offset, w, model_code, regime_code, t_cap, nullptr, centered};
+  S.nb1_low = nb1_low;
 
   arma::mat obs;
   ltr::Eval cur = eval_lkd(par, S, 1, 0.0, &obs);
@@ -931,7 +939,8 @@ List zilkd_fit_cpp(const arma::vec& count_par_init,
     z.elem(arma::find(y > 0)).zeros();
     // M-step: weighted count model and logistic regression
     const arma::vec wc = arma::clamp(1.0 - z, 0.0, 1.0);
-    const LKDData C{y, Xs, Zs, nullptr, offset, wc, model_code, regime_code, t_cap, nullptr, centered};
+    LKDData C{y, Xs, Zs, nullptr, offset, wc, model_code, regime_code, t_cap, nullptr, centered};
+    C.nb1_low = nb1_low;
     const ltr::Fit m = fit_lkd(par.head(nc), C, lkd_options(C, 25, 1e-8, 1e-6, false));
     if (m.code == ltr::BADSTART) break;
     const arma::vec cand = arma::join_cols(m.par, fit_weighted_logit_cpp(z, Vs, alpha, 25));
@@ -977,7 +986,8 @@ List lkd_local_influence_cpp(const arma::vec& par,
 
   // Case-weight perturbation: column i of Delta is the score of observation i
   const arma::vec w(n, arma::fill::ones);
-  const LKDData D{y, X, Z_phi, nullptr, offset, w, model_code, regime_code, t_cap};
+  LKDData D{y, X, Z_phi, nullptr, offset, w, model_code, regime_code, t_cap};
+  D.nb1_low = -arma::datum::inf;
   const arma::mat Delta = score_matrix(par, D).t();
 
   arma::mat A = -0.5 * (hess + hess.t());
@@ -1028,7 +1038,9 @@ arma::mat lkd_scores_cpp(const arma::vec& par,
                          int t_cap) {
   const lagrangedist::detail::InterruptScope scope;
   const arma::vec w(y.n_elem, arma::fill::ones);
-  const LKDData D{y, X, Z_phi, V_zi.n_cols > 0 ? &V_zi : nullptr, offset, w, model_code, regime_code, t_cap};
+  LKDData D{y, X, Z_phi, V_zi.n_cols > 0 ? &V_zi : nullptr, offset, w, model_code, regime_code, t_cap};
+  // Any finite predictor of a reported solution is admissible
+  D.nb1_low = -arma::datum::inf;
   return score_matrix(par, D);
 }
 

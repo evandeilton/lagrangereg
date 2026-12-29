@@ -122,17 +122,22 @@
 #'   \item the full regime, for `regime = "auto"` or `"truncated"` without `t.cap`;
 #'   \item GPD within LKD, NB1 within LKD with constant dispersion, and Poisson
 #'     within GPD and LKD;
-#'   \item Poisson as a limit of NB1, when the constant is in the span of the columns
-#'     of the dispersion design, or when this design is a single column of one sign whose
-#'     largest absolute value is at most 10 times the smallest.
+#'   \item Poisson as a limit of NB1, when some combination of the columns of the
+#'     dispersion design is positive in every row, as with a constant in their span.
 #' }
 #' The Poisson is not a member of the NB1 family, which has
-#' \eqn{\phi_i > 1}{phi_i > 1}. It is a limit of it if and only if some combination of
-#' the columns of the dispersion design is positive in every row, so that the predictor
-#' can go to \eqn{-\infty}{-Inf} in all of them. The predictor is bounded below by -300:
-#' when this combination varies much more across rows than in the case above,
-#' \eqn{\phi_i}{phi_i} stays above 1 in some rows, and the log-likelihood of the NB1 fit
-#' can be below that of the Poisson fit.
+#' \eqn{\phi_i > 1}{phi_i > 1}. It is a limit of it if and only if such a combination
+#' exists, so that the predictor can go to \eqn{-\infty}{-Inf} in every row. The
+#' search for it is numerical: a combination counts as positive when its value in every
+#' row is above the rounding error of the sum, 1e-13 of the total size of its terms.
+#' When no NB1 law found has a larger log-likelihood than this limit, the convergence
+#' code is 7, or 1 or 3 when it is that of the Poisson fit, and
+#' \eqn{\phi_i}{phi_i} is 1 in every row up to rounding: `logLik`, the fitted means
+#' and the standard errors of the other submodels are those of the Poisson fit, and the
+#' dispersion coefficients have no finite estimate and no standard error. Those returned
+#' only give the direction in which the predictor goes to \eqn{-\infty}{-Inf}. When no
+#' such combination exists, the log-likelihood of the NB1 fit can be below that of the
+#' Poisson fit.
 #'
 #' In the truncated regime, support changes separate many local maxima in small
 #' samples. For total counts up to 1000, the search continues from the best point
@@ -188,7 +193,11 @@
 #' The predictors are restricted to \eqn{[-300, 30]}{[-300, 30]} for
 #' \eqn{\log \mu}{log mu} and for the NB1 dispersion, \eqn{[-30, 30]}{[-30, 30]}
 #' for \eqn{\log \phi}{log phi} and `eta.beta`, and \eqn{[-10^5, 10^5]}{[-1e5, 1e5]}
-#' for the inflation part.
+#' for the inflation part. An NB1 predictor below about -37 gives
+#' \eqn{\phi = 1}{phi = 1} in double precision. When the dispersion design has no
+#' constant, the largest log-likelihood can need such values in some rows and predictors
+#' below -300 in others: the search then goes on below -300 if the fit is at this bound
+#' or not above the Poisson limit, or if a submodel has its maximum there.
 #'
 #' With `regime = "auto"` an observation has the truncated distribution exactly
 #' when \eqn{\phi < \phi_{\min}(\beta)}{phi < phi_min(beta)}, and a count
@@ -503,7 +512,7 @@ lkdreg <- function(formula,
     out
   }
 
-  engine <- function(m, limit = -Inf, tc = cap) {
+  engine <- function(m, limit = -Inf, tc = cap, low = -300.0) {
     Z <- if (m$z) Z_phi else one
     V <- if (m$v == 2L) V_zi else one
     nc <- px + if (m$fam == "Poisson") 0L else ncol(Z) + (m$fam == "LKD")
@@ -517,10 +526,10 @@ lkdreg <- function(formula,
       em <- if (!warm && maxit > 0L && isTRUE(attr(par, "em"))) 2L else 0L
       if (m$v == 0L) {
         lkd_fit_cpp(par, y, X, Z, off, code, reg, tc,
-                    maxit, control$reltol, control$gradtol, control$trace, limit, known)
+                    maxit, control$reltol, control$gradtol, control$trace, limit, known, low)
       } else {
         f <- zilkd_fit_cpp(par[seq_len(nc)], par[-seq_len(nc)], y, A, Z, V, off, code, reg, tc,
-                           maxit, control$reltol, control$gradtol, em, control$trace, back$center, back$unit)
+                           maxit, control$reltol, control$gradtol, em, control$trace, back$center, back$unit, low)
         # The search goes on from the centered coefficients: they stay exactly on the active bounds
         if (!is.null(back)) f[c("par", "reported")] <- f[c("searched", "par")]
         f
@@ -571,7 +580,8 @@ lkdreg <- function(formula,
     if (m2$fam %in% c("Poisson", "NB1")) m2$regime <- if (is.null(t.cap)) "auto" else regime
     if (m2$fam == "Poisson") m2$z <- FALSE
     fit <- solve_model(m2)
-    structure(blocks(as.vector(fit$par), m2), ll = fit$ll)
+    first <- if (is.null(fit$first)) fit else fit$first
+    structure(blocks(as.vector(first$par), m2), ll = first$ll, best = if (!is.null(fit$first)) blocks(as.vector(fit$par), m2))
   }
   # Starts of the truncated LKD without a constant in the dispersion, at the dispersion coefficients d. A truncated law
   # with phi near 1 is strongly overdispersed only as beta -> 1, where its dispersion index grows like
@@ -668,9 +678,86 @@ lkdreg <- function(formula,
     }
     fit
   }
+  # NB1 without a constant in the dispersion: where the bound -300 of the predictor may restrict the fit, the search
+  # goes on below it. The Poisson, where it is a limit, is the point with every predictor at most -300.
+  nb1_far <- function(m, fit, starts, nested) {
+    pois <- limit <- NULL
+    # The bound, in units of -301: the limit is inside in spite of rounding
+    reach <- 1e6
+    if (!is.null(above_z)) {
+      pois <- solve_model(list(fam = "Poisson", z = FALSE, v = m$v, regime = if (is.null(t.cap)) "auto" else regime))
+      w <- blocks(as.vector(pois$par), replace(m, "fam", "Poisson"))
+      limit <- c(w$g, -300.0 * above_z, w$a)
+      reach <- max(reach, Z_phi %*% above_z)
+    }
+    run <- engine(m, low = -301.0 * reach)
+    value <- function(p) {
+      f <- run(p, maxit = 0L)
+      if (isTRUE(f$valid)) f$ll else -Inf
+    }
+    top <- if (is.null(limit)) -Inf else value(limit)
+    at_bound <- min(Z_phi %*% fit$par[px + seq_len(pphi)]) < -300.0 + 1e-6
+    # Next to the limit the fit is replaced by the limit itself
+    near <- fit$ll <= top + 1e-8
+    # Solutions of submodels that are admissible only below the bound
+    outside <- any(vapply(c(starts, nested), function(p) min(Z_phi %*% p[px + seq_len(pphi)]) < -300.0 - 1e-6, NA))
+    if (!at_bound && !near && !outside) return(fit)
+    starts <- c(list(as.vector(fit$par)), starts)
+    if (!is.null(limit)) {
+      # Starts near the limit, along directions where one row has the largest predictor and prevails. The rows are those
+      # with the largest (y - mu)^2 - y > 0: without a cap a small exp(z'd) there raises the log-likelihood
+      ways <- list(above_z)
+      if (pphi > 1L) {
+        gain <- (y - exp(as.vector(X %*% w$g + off)))^2 - y
+        for (i in utils::head(order(-gain), 10L)) if (gain[i] > 0.0) {
+          rest <- sweep(Z_phi, 2L, Z_phi[i, ])
+          rest <- rest[rowSums(rest != 0.0) > 0.0, , drop = FALSE]
+          ways <- c(ways, list(positive_direction(rbind(Z_phi[i, ], rest))))
+        }
+        ways <- Filter(Negate(is.null), ways)
+      }
+      for (v in ways) {
+        ray <- lapply(2^seq(-10, 8), function(h) c(w$g, -h * v / min(Z_phi %*% v), w$a))
+        val <- vapply(ray, value, 0.0)
+        peak <- val > -Inf & val >= c(-Inf, val[-length(val)]) & val >= c(val[-1L], -Inf)
+        starts <- c(starts, ray[peak])
+      }
+    }
+    far <- best_fit(starts, nested, run, screen = 6L)
+    if (far$ll > fit$ll + 1e-8) fit <- far
+    if (is.null(limit) || fit$ll > top + 1e-8) return(fit)
+    # The limit itself: phi = 1 in every row, and the dispersion coefficients have no finite value
+    fit <- run(limit, maxit = 0L)
+    fit$convergence <- if (pois$convergence %in% c(1L, 3L)) pois$convergence else 7L
+    fit$at.bound <- fit$convergence == 7L
+    if (fit$at.bound) {
+      fit$message <- "supremum approached as the dispersion predictors go to -Inf: the value is that of the Poisson limit"
+    }
+    fit$iterations <- pois$iterations
+    fit$affected <- append(as.integer(pois$affected), rep(1L, pphi), px)
+    fit$dropped <- append(as.integer(pois$dropped), rep(1L, pphi), px)
+    fit
+  }
+  # Where solutions of submodels are below -300, the search is repeated with them moved to this bound and with `best`,
+  # the better solution of a submodel. The better fit is returned, and `first` keeps the other, which gives the starts.
+  nb1_fit <- function(m, fit, starts, nested, best = NULL) {
+    first <- nb1_far(m, fit, starts, nested)
+    k <- px + seq_len(pphi)
+    low <- lapply(c(starts, nested), as.vector)
+    low <- unique(Filter(function(p) min(Z_phi %*% p[k]) < -300.0, low))
+    low <- lapply(low, function(p) replace(p, k, p[k] * (-300.0 + 1e-9) / min(Z_phi %*% p[k])))
+    if (!length(low) && is.null(best)) return(first)
+    more <- best_fit(c(list(as.vector(fit$par)), low), list(), engine(m), screen = 6L)
+    if (more$ll <= first$ll + 1e-8 && is.null(best)) return(first)
+    far <- nb1_far(m, more, starts, c(nested, best))
+    if (far$ll <= first$ll + 1e-8) return(first)
+    far$first <- first
+    far
+  }
   compute_model <- function(m) {
     if (m$fam == "LKD" && m$regime == "full" && m$z && is.null(const_z) && is.null(above_z)) return(gpd_as_lkd(m))
     starts <- nested <- list()
+    best <- NULL
     add <- function(w, em = FALSE, keep = FALSE) {
       s <- structure(unlist(interior(w, m), use.names = FALSE), em = em, keep = keep, base = attr(w, "ll"))
       starts <<- c(starts, list(s))
@@ -686,6 +773,8 @@ lkdreg <- function(formula,
     }
     if (m$v == 2L && !is.null(const_v)) {
       w <- sub_model(m, v = 1L)
+      best <- attr(w, "best")
+      if (!is.null(best)) best <- list(unlist(replace(best, "a", list(best$a * const_v)), use.names = FALSE))
       w$a <- w$a * const_v
       add(w)
       nest(w)
@@ -827,6 +916,7 @@ lkdreg <- function(formula,
     screen <- if (m$regime == "full" || (m$fam == "LKD" && is.null(up))) 0L else 6L
     fit <- best_fit(starts, nested, run, screen = screen,
                     quick = sum(y) > 1000, onward = onward)
+    if (m$fam == "NB1" && m$z && is.null(up)) fit <- nb1_fit(m, fit, starts, nested, best)
     if (has_limit) {
       limit <- limit_maximum(list(as.vector(fit$par)), y, X, Z, off, rep_len(up, ncol(Z)), control, limit)
       free <- engine(m)
@@ -928,7 +1018,7 @@ lkdreg <- function(formula,
     BIC = -2 * ll + log(n) * k,
     iterations = fit$iterations,
     convergence = fit$convergence,
-    message = convergence_message(fit$convergence, fit$at.bound),
+    message = if (is.null(fit$message)) convergence_message(fit$convergence, fit$at.bound) else fit$message,
     at.bound = isTRUE(fit$at.bound),
     wald = wald,
     y = y,

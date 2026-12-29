@@ -345,3 +345,259 @@ test_that("lrtest() says that the Poisson is not a member of the NB1 family", {
   expect_error(lrtest(null, lkdreg(y ~ 1, ~ 0 + x, data = d, family = "NB1")), "only a limit of it")
   expect_error(lrtest(null, lkdreg(y ~ 1, ~ 0 + z, data = d, family = "NB1")), "nor a limit of it")
 })
+
+test_that("an NB1 without a constant is the Poisson where this limit is higher", {
+  set.seed(1)
+  d <- data.frame(x = exp(rnorm(80, 0, 1.5)), y = rbinom(80, 6, 0.4), w = rnorm(80))
+  p <- lkdreg(y ~ w, data = d, family = "Poisson")
+  f <- expect_silent(lkdreg(y ~ w, ~ 0 + x, data = d, family = "NB1"))
+  expect_equal(f$logLik, p$logLik, tolerance = 1e-12)
+  expect_identical(as.integer(f$convergence), 7L)
+  expect_true(f$at.bound)
+  expect_true(all(f$phi == 1))
+  # Standard errors of the Poisson, and none for the dispersion
+  for (type in c("observed", "sandwich")) {
+    expect_equal(vcov(f, vcov.type = type)[1:2, 1:2], vcov(p, vcov.type = type), tolerance = 1e-8)
+    expect_true(all(is.na(vcov(f, vcov.type = type)[3, ])))
+  }
+  expect_equal(fitted(f), fitted(p))
+  expect_equal(residuals(f, type = "quantile", seed = 1), residuals(p, type = "quantile", seed = 1))
+  expect_equal(scoring.rules(f), scoring.rules(p))
+  # The limit in new rows: phi = 1 where the predictor is negative and 2 where it is 0
+  expect_identical(unname(predict(f, data.frame(x = c(1e-9, 1, 0)), type = "dispersion")), c(1, 1, 2))
+  # A positive predictor leads to phi = Inf at any size, with no law in this row
+  new <- data.frame(x = c(1, -1e-9, -1), w = 0)
+  expect_silent(phi <- predict(f, new, type = "dispersion"))
+  expect_identical(unname(phi), c(1, Inf, Inf))
+  for (type in c("response", "mean")) {
+    expect_warning(m <- predict(f, new, type = type), "diverges at the Poisson limit")
+    expect_identical(unname(is.na(m)), c(FALSE, TRUE, TRUE))
+  }
+  for (type in c("mu", "nominal", "link")) expect_silent(expect_true(all(is.finite(predict(f, new, type = type)))))
+  expect_match(f$message, "value is that of the Poisson limit")
+  expect_warning(local.influence(f), "code 7")
+  # Null fit at a limit
+  g <- lkdreg(y ~ w, ~ 0 + x + I(x * w), data = d, family = "NB1")
+  expect_gte(g$logLik, p$logLik - 1e-8)
+  expect_match(lrtest(f, g)$note, "not an interior maximum")
+  # Zero inflation and a cap of the support
+  d$u <- d$y * rep(c(1, 1, 1, 0), 20)
+  for (phi in list(~ 0 + x, ~ 0 + x + w)) {
+    a <- lkdreg(u ~ 1, phi, ~1, data = d, family = "NB1")
+    expect_gte(a$logLik, lkdreg(u ~ 1, formula.zi = ~1, data = d, family = "Poisson")$logLik - 1e-8)
+    b <- lkdreg(y ~ 1, phi, data = d, family = "NB1", t.cap = 7)
+    expect_gte(b$logLik, lkdreg(y ~ 1, data = d, family = "Poisson", t.cap = 7)$logLik - 1e-8)
+  }
+})
+
+test_that("an NB1 without a constant is searched below the bound -300 of its predictor", {
+  loglik <- function(p, y, Z) {
+    f <- exp(drop(Z %*% p[-1]))
+    sum(ifelse(f < 1e-10, dpois(y, exp(p[1]), log = TRUE),
+               suppressWarnings(dnbinom(y, mu = exp(p[1]), size = exp(p[1]) / f, log = TRUE))))
+  }
+  # A finite maximum, reached with a predictor below -300 in some rows
+  set.seed(169)
+  x <- exp(rnorm(40, 0, 2))
+  y <- rnbinom(40, mu = 3, size = 3 / pmax(1e-8, exp(-x) * 3))
+  f <- lkdreg(y ~ 1, ~ 0 + x, family = "NB1")
+  expect_identical(as.integer(f$convergence), 0L)
+  expect_lt(min(f$par[2] * x), -300)
+  expect_equal(f$logLik, loglik(f$par, y, cbind(x)), tolerance = 1e-10)
+  profile <- vapply(seq(0, 5, 0.1), function(h) loglik(c(f$par[1], -exp(h)), y, cbind(x)), 0)
+  expect_gte(f$logLik, max(profile))
+  # It is a submodel of the zero-inflated fit
+  z <- lkdreg(y ~ 1, ~ 0 + x, ~1, family = "NB1")
+  expect_gte(z$logLik, f$logLik - 1e-8)
+  # Without a Poisson limit: the covariate is 0 in one row
+  set.seed(74)
+  x <- c(0, exp(rnorm(40, 0, 2))[-1])
+  y <- rnbinom(40, mu = 3, size = 3 / pmax(1e-8, exp(-x) * 3))
+  expect_gt(lkdreg(y ~ 1, ~ 0 + x, family = "NB1")$logLik, -73)
+})
+
+test_that("the search of the NB1 below -300 compares the Poisson with the maxima on the way to it", {
+  sample_far <- function(seed) {
+    set.seed(seed)
+    x <- 10^runif(12, -6, 6)
+    data.frame(x = x, y = rbinom(12, 6, 0.4))
+  }
+  # An interior maximum below the Poisson
+  d <- sample_far(156)
+  f <- lkdreg(y ~ 1, ~ 0 + x, data = d, family = "NB1")
+  expect_equal(f$logLik, lkdreg(y ~ 1, data = d, family = "Poisson")$logLik, tolerance = 1e-12)
+  expect_true(all(f$phi == 1))
+  # A maximum above the Poisson, on the ray to this limit
+  d <- sample_far(338)
+  f <- lkdreg(y ~ 1, ~ 0 + x, data = d, family = "NB1")
+  expect_gt(f$logLik, lkdreg(y ~ 1, data = d, family = "Poisson")$logLik + 0.65)
+  # A maximum along another direction in two columns
+  set.seed(478)
+  x <- exp(rnorm(20, 0, 2))
+  w <- rnorm(20)
+  y <- rbinom(20, 6, 0.4)
+  expect_gt(lkdreg(y ~ 1, ~ 0 + x + w, family = "NB1")$logLik, lkdreg(y ~ 1, family = "Poisson")$logLik + 0.2)
+  # A maximum reached from the other starts
+  set.seed(210)
+  x <- exp(rnorm(30, 0, 2))
+  w <- rnorm(30)
+  y <- rbinom(30, 6, 0.4)
+  expect_gt(lkdreg(y ~ 1, ~ 0 + x + w, family = "NB1")$logLik, -49.0307)
+})
+
+test_that("a combination of columns positive in every row is found at any scale", {
+  direction <- lagrangereg:::positive_direction
+  set.seed(3)
+  x <- 10^seq(-7, 6, length.out = 60)
+  Z <- cbind(x, w = rnorm(60))
+  expect_equal(min(Z %*% direction(Z)), 1)
+  small <- cbind(1e-6 + abs(rnorm(60)), rnorm(60)) %*% matrix(c(1, 1, -1, 2), 2)
+  small[1, ] <- c(1e-6, 1) %*% matrix(c(1, 1, -1, 2), 2)
+  expect_equal(min(small %*% direction(small)), 1)
+  expect_null(direction(rbind(Z, -Z[1, ])))
+  # The Poisson is the limit in spite of the rounding of such predictors
+  y <- rbinom(60, 6, 0.4)
+  f <- lkdreg(y ~ 1, ~ 0 + x, family = "NB1")
+  expect_gte(f$logLik, lkdreg(y ~ 1, family = "Poisson")$logLik - 1e-8)
+})
+
+test_that("an NB1 fit that stops next to its Poisson limit is this limit", {
+  set.seed(1)
+  x <- runif(40, 1, 3)
+  y <- rbinom(40, 6, 0.4)
+  f <- lkdreg(y ~ 1, ~ 0 + x, family = "NB1")
+  expect_true(f$at.bound)
+  expect_true(all(f$phi == 1))
+  expect_identical(unname(predict(f, data.frame(x = 0.01), type = "dispersion")), 1)
+})
+
+test_that("at the Poisson limit only the dispersion coefficients have no standard error", {
+  set.seed(1)
+  x <- exp(rnorm(20, 0, 2))
+  w <- rnorm(20)
+  y <- rbinom(20, 6, 0.4)
+  f <- lkdreg(y ~ 1, ~ 0 + x + w, family = "NB1")
+  expect_true(all(f$phi == 1))
+  expect_equal(vcov(f)[1, 1], vcov(lkdreg(y ~ 1, family = "Poisson"))[1, 1], tolerance = 1e-8)
+  expect_true(all(is.na(vcov(f)[2:3, 2:3])))
+})
+
+test_that("an inflated NB1 is searched below -300 when its submodel has its maximum there", {
+  set.seed(295)
+  x <- exp(rnorm(20, 0, 2))
+  w <- rnorm(20)
+  y <- rbinom(20, 6, 0.4)
+  h <- rnorm(20)
+  a <- lkdreg(y ~ 1, ~ 0 + x + w, family = "NB1")
+  expect_lt(min(a$Z.phi %*% a$coefficients$dispersion), -300)
+  f <- suppressWarnings(lkdreg(y ~ 1, ~ 0 + x + w, ~h, family = "NB1"))
+  expect_gt(f$logLik, -33)
+  # The fit inside the bound is a start of the search below it
+  set.seed(310)
+  x <- exp(rnorm(20, 0, 2))
+  w <- rnorm(20)
+  y <- rbinom(20, 6, 0.4)
+  h <- rnorm(20)
+  expect_gt(suppressWarnings(lkdreg(y ~ 1, ~ 0 + x + w, ~h, family = "NB1"))$logLik, -27.4940)
+  # The solution without inflation is far above the maxima inside the bound
+  set.seed(5553933)
+  n <- sample(c(12, 20, 35, 60), 1)
+  Z <- cbind(10^runif(n, -6, 3), matrix(rnorm(2 * n), n))
+  h <- rnorm(n)
+  y <- rnbinom(n, mu = 3, size = 2)
+  y[sample(n, 2)] <- 0
+  a <- lkdreg(y ~ 1, ~ 0 + Z, family = "NB1")
+  f <- suppressWarnings(lkdreg(y ~ 1, ~ 0 + Z, ~h, family = "NB1"))
+  expect_gte(f$logLik, a$logLik - 1e-8)
+})
+
+test_that("a combination with a very small margin over the rows is found, and only a true one", {
+  direction <- lagrangereg:::positive_direction
+  set.seed(8)
+  mix <- matrix(c(1, 1, -1, 2), 2)
+  Z <- cbind(exp(rnorm(60, 0, 4)), 1e6 * rnorm(60)) %*% mix
+  for (margin in 10^-(4:10)) {
+    # Rows with the combination equal to `margin` or more, and the same rows with one of the other sign
+    d <- cbind(margin * (1 + rexp(60)), rnorm(60))
+    v <- direction(d %*% mix)
+    expect_equal(min((d %*% mix) %*% v), 1, tolerance = 1e-5)
+    d[1, ] <- -d[2, ]
+    expect_null(direction(d %*% mix))
+  }
+  expect_null(direction(rbind(Z, 0)))
+  y <- rbinom(60, 6, 0.4)
+  d <- cbind(1e-8 * exp(rnorm(60)), rnorm(60)) %*% mix
+  f <- lkdreg(y ~ 1, ~ 0 + d, family = "NB1")
+  expect_gte(f$logLik, lkdreg(y ~ 1, family = "Poisson")$logLik - 1e-8)
+})
+
+test_that("runs that end at the iteration limit are kept when there is no other", {
+  run <- function(par, maxit = 500L, code = 1L, ...) {
+    list(valid = TRUE, convergence = code, ll = -par^2, par = par, affected = 0L, iterations = maxit)
+  }
+  fit <- lagrangereg:::best_fit(list(3, 2, 4, 5), list(), run, screen = 6L)
+  expect_identical(c(fit$ll, fit$convergence), c(-4, 1))
+  # A finished run is preferred to them
+  mixed <- function(par, maxit = 500L, ...) run(par, maxit, if (par == 3) 0L else 1L)
+  fit <- lagrangereg:::best_fit(list(3, 2, 4, 5), list(), mixed, screen = 6L)
+  expect_identical(c(fit$ll, fit$convergence), c(-9, 0))
+})
+
+test_that("only the means of new rows outside the full domain give a warning", {
+  set.seed(4)
+  d <- data.frame(z = rnorm(60), y = rpois(60, 3))
+  f <- lkdreg(y ~ z, ~z, data = d, family = "GPD", regime = "full")
+  new <- data.frame(z = c(0, -60 * sign(f$coefficients$dispersion[2])))
+  for (type in c("response", "mean")) {
+    expect_warning(m <- predict(f, new, type = type), "outside the domain")
+    expect_identical(unname(is.na(m)), c(FALSE, TRUE))
+  }
+  for (type in c("mu", "nominal", "link")) expect_silent(expect_true(all(is.finite(predict(f, new, type = type)))))
+})
+
+test_that("a design without a positive combination, or with a very small row, gives no error", {
+  direction <- lagrangereg:::positive_direction
+  for (s in c(283, 1630, 1967, 2792)) {
+    set.seed(s)
+    n <- 10 + s %% 20
+    k <- 2 + s %% 3
+    expect_null(direction(matrix(sample(-2:2, n * k, TRUE), n)))
+  }
+  # Positive only through rounding errors
+  set.seed(18589)
+  B <- matrix(rnorm(24), 8)
+  B[, 1] <- 1e-15 * B[, 1]
+  expect_null(direction(B %*% matrix(rnorm(9), 3)))
+  u <- c(1e-200, 1:9)
+  expect_equal(min(u * direction(cbind(u))), 1)
+  expect_null(direction(cbind(c(1e-310, 1:9))))
+  set.seed(1)
+  y <- rbinom(10, 6, 0.4)
+  expect_gte(lkdreg(y ~ 1, ~ 0 + u, family = "NB1")$logLik, lkdreg(y ~ 1, family = "Poisson")$logLik - 1e-8)
+})
+
+test_that("a Poisson limit whose own fit did not converge keeps the code of that fit", {
+  set.seed(9)
+  x <- rexp(40) + 0.05
+  h <- rnorm(40)
+  y <- rbinom(40, 7, 0.4) * rbinom(40, 1, 0.7)
+  expect_warning(f <- lkdreg(y ~ h, ~ 0 + x, ~1, family = "NB1", maxit = 2), "code 1")
+  expect_true(all(f$phi == 1))
+  expect_false(f$at.bound)
+})
+
+test_that("an inflated NB1 is also searched from its submodels moved to the bound -300", {
+  best <- function(seed, zi) {
+    set.seed(seed)
+    x <- exp(rnorm(20, 0, 2))
+    w <- rnorm(20)
+    d <- data.frame(x, w, h = rnorm(20), y = rbinom(20, 6, 0.4) * rbinom(20, 1, 0.8))
+    suppressWarnings(lkdreg(y ~ 1, ~ 0 + x + w, zi, data = d, family = "NB1"))$logLik
+  }
+  one <- best(497, ~1)
+  expect_gt(one, -30.90)
+  # The solution with a constant inflation is a submodel, and the starts are those of its first search
+  expect_gte(best(497, ~h), one - 1e-8)
+  expect_gt(best(550, ~h), -28.20)
+  expect_gt(best(284, ~h), -31.02)
+})

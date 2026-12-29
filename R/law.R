@@ -78,8 +78,8 @@ uses_truncation <- function(family, regime, t.cap, phi, beta) {
 
 # Fitted count distributions, or those of new data: parameters, end of the support (NA when it is
 # not truncated), and mean and variance of the counts and of the response with zero inflation.
-# `mean = FALSE` leaves out what depends on the mean submodel.
-count_law <- function(object, newdata = NULL, offset = NULL, mean = TRUE) {
+# `mean = FALSE` leaves out what depends on the mean submodel, and `moments = FALSE` the mean and variance.
+count_law <- function(object, newdata = NULL, offset = NULL, mean = TRUE, moments = mean) {
   zi <- isTRUE(object$zero.inflated)
   if (is.null(newdata)) {
     n <- length(object$y)
@@ -93,6 +93,14 @@ count_law <- function(object, newdata = NULL, offset = NULL, mean = TRUE) {
     eta.phi <- if (object$family != "Poisson") {
       as.vector(new_design(object$design$dispersion, newdata)$matrix %*% object$coefficients$dispersion)
     }
+    # An NB1 at its Poisson limit: every predictor other than 0 goes to -Inf or Inf
+    if (object$family == "NB1" && isTRUE(object$at.bound) && all(object$phi == 1.0)) {
+      eta.phi <- ifelse(eta.phi == 0.0, 0.0, Inf * sign(eta.phi))
+      if (moments && any(eta.phi > 0.0, na.rm = TRUE)) {
+        warning("Some rows of `newdata` have a dispersion that diverges at the Poisson limit of the fit; ",
+                "their mean, variance and scores are NA.", call. = FALSE)
+      }
+    }
     disp <- count_dispersion(object$family, eta.phi, unname(object$coefficients$shape), n)
     phi <- disp$phi
     beta <- rep_len(if (object$family == "LKD") object$beta else disp$beta, n)
@@ -103,6 +111,7 @@ count_law <- function(object, newdata = NULL, offset = NULL, mean = TRUE) {
   out <- list(n = n, eta = eta, phi = phi, beta = beta, eta.pi = eta.pi, pi = plogis(eta.pi))
   if (!mean) return(out)
   out$mu <- exp(eta)
+  if (!moments) return(out)
   out <- c(out, count_moments(object$family, object$regime, object$t.cap, out$mu, phi, beta, out$pi))
   if (!is.null(newdata) && any(out$outside)) {
     warning("Some rows of `newdata` have parameters outside the domain phi (1 - beta) >= 1 of regime = \"full\"; ",

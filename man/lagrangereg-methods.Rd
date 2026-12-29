@@ -178,6 +178,13 @@ the response in \code{newdata}; an error is given when neither is available.
 \item For \code{\link[=lkdreg]{lkdreg()}} models with \code{regime = "full"}, rows with
 \eqn{\phi(1 - \beta) < 1}{phi (1 - beta) < 1} have no distribution:
 \code{"response"} and \code{"mean"} are \code{NA}, with a warning.
+\item For an NB1 fit without a constant in the dispersion design that is at its
+Poisson limit (\code{at.bound = TRUE} and \eqn{\phi = 1}{phi = 1} in every row, see
+\code{\link[=lkdreg]{lkdreg()}}), the dispersion of a new row is also a limit: 1 where the predictor
+given by the returned coefficients is negative, 2 where it is 0 and \code{Inf} where
+it is positive. In rows of the last kind the law tends to a point mass at 0,
+whose mean is not \eqn{\mu}{mu}: \code{"response"} and \code{"mean"} are \code{NA}, with a
+warning.
 }
 }
 
