@@ -984,7 +984,8 @@ lkdreg <- function(formula,
   beta_hat <- if (isTRUE(fit$gpd)) 0.0 else disp$beta
 
   # Mean of the response under the fitted distribution, with truncation and zero inflation
-  law <- count_moments(family, regime, t.cap, mu_hat, phi_vec, beta_hat, pi_vec)
+  outside <- outside_wall(family, regime, Z_phi, delta_hat, shape_hat)
+  law <- count_moments(family, regime, t.cap, mu_hat, phi_vec, beta_hat, pi_vec, outside)
 
   par_names <- c(colnames(X),
                  if (length(delta_hat)) paste0("phi:", names(delta_hat)),

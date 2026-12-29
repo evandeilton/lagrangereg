@@ -86,12 +86,14 @@ count_law <- function(object, newdata = NULL, offset = NULL, mean = TRUE, moment
     phi <- object$phi
     beta <- rep_len(object$beta, n)
     eta <- object$linear.predictors
+    Z <- object$Z.phi
     eta.pi <- if (zi) as.vector(object$V.zi %*% object$coefficients$zero)
   } else {
     check_newdata(newdata)
     n <- nrow(newdata)
     eta.phi <- if (object$family != "Poisson") {
-      as.vector(new_design(object$design$dispersion, newdata)$matrix %*% object$coefficients$dispersion)
+      Z <- new_design(object$design$dispersion, newdata)$matrix
+      as.vector(Z %*% object$coefficients$dispersion)
     }
     # An NB1 at its Poisson limit: every predictor other than 0 goes to -Inf or Inf
     if (object$family == "NB1" && isTRUE(object$at.bound) && all(object$phi == 1.0)) {
@@ -112,7 +114,8 @@ count_law <- function(object, newdata = NULL, offset = NULL, mean = TRUE, moment
   if (!mean) return(out)
   out$mu <- exp(eta)
   if (!moments) return(out)
-  out <- c(out, count_moments(object$family, object$regime, object$t.cap, out$mu, phi, beta, out$pi))
+  outside <- outside_wall(object$family, object$regime, Z, object$coefficients$dispersion, object$coefficients$shape)
+  out <- c(out, count_moments(object$family, object$regime, object$t.cap, out$mu, phi, beta, out$pi, outside))
   if (!is.null(newdata) && any(out$outside)) {
     warning("Some rows of `newdata` have parameters outside the domain phi (1 - beta) >= 1 of regime = \"full\"; ",
             "their distribution is undefined and gives NA.", call. = FALSE)
@@ -121,19 +124,27 @@ count_law <- function(object, newdata = NULL, offset = NULL, mean = TRUE, moment
 }
 
 # Moments of the fitted distribution: sums over the finite support under truncation, mu and phi mu
-# otherwise; then the mixture with a point mass at zero
-count_moments <- function(family, regime, t.cap, mu, phi, beta, pi) {
+# otherwise; then the mixture with a point mass at zero. outside: rows without a distribution, see outside_wall()
+count_moments <- function(family, regime, t.cap, mu, phi, beta, pi, outside = FALSE) {
   n <- length(mu)
   beta <- rep_len(beta, n)
   truncate <- uses_truncation(family, regime, t.cap, phi, beta)
   law <- lkd_law_cpp(mu, phi, beta, truncate, cap_code(t.cap))
-  # The non-truncated formula is not a distribution below phi (1 - beta) = 1. Fits on the wall itself
-  # stay inside: the logarithms, each at most 30 in size, are rounded.
-  outside <- regime == "full" & family %in% c("GPD", "LKD") & !is.na(phi) & log(phi) + log1p(-beta) < -1e-9
+  outside <- rep_len(outside, n)
   law$mean[outside] <- law$var[outside] <- NA_real_
   list(count.mean = law$mean, count.var = law$var, last = law$last, truncate = truncate,
        outside = outside, mean = (1.0 - pi) * law$mean,
        var = (1.0 - pi) * (law$var + pi * law$mean^2))
+}
+
+# Rows of the dispersion design Z where phi (1 - beta) < 1: the non-truncated formula is not a distribution there.
+# Fits on the wall itself stay inside, with an allowance that covers the one of the likelihood for a rounded slack.
+outside_wall <- function(family, regime, Z, delta, eta.beta) {
+  if (regime != "full" || !family %in% c("GPD", "LKD")) return(FALSE)
+  soft <- if (length(eta.beta)) log1p(exp(eta.beta)) else 0.0
+  size <- as.vector(abs(Z) %*% abs(delta)) + soft
+  slack <- as.vector(Z %*% delta) - soft
+  !is.na(slack) & slack < -pmax(1e-9, 2.0 * (6.0 + ncol(Z)) * .Machine$double.eps * size)
 }
 
 cap_code <- function(t.cap) if (is.null(t.cap)) -1L else as.integer(t.cap)

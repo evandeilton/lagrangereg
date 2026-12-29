@@ -62,6 +62,12 @@ struct LKDData {
     return regime == 2 || (regime == 0 && (t_cap > 0 || is_truncated_orth(phi, beta)));
   }
   arma::uword count_par() const { return X.n_cols + pz() + (has_beta() ? 1 : 0); }
+  // Rounding allowance of the slack z'delta - softp of each row, softp = log(1 / (1 - beta)): the coefficients, their
+  // scaling and the sum of the terms give errors relative to |z|'|delta|, which is large far from the origin of z
+  arma::vec wall_allowance(const arma::vec& delta, double softp, double least) const {
+    const double k = (6.0 + static_cast<double>(Z.n_cols)) * arma::datum::eps;
+    return arma::clamp(k * (arma::abs(Z) * arma::abs(delta) + softp), least, arma::datum::inf);
+  }
 };
 
 // Log-likelihood, score and Hessian of the (zero-inflated) count model.
@@ -99,6 +105,8 @@ ltr::Eval eval_lkd(const arma::vec& par, const LKDData& D, int order, double mu_
     softp = std::log1p(std::exp(eb));  // log(1 / (1 - beta))
   }
   if (E.range) return E;
+  arma::vec allow;
+  if (wall) allow = D.wall_allowance(par.subvec(px, px + pz - 1), softp, 1e-12);
 
   // Column order of the packed Hessian: 11 12 13 14 22 23 24 33 34 44
   arma::mat G, H;
@@ -127,8 +135,8 @@ ltr::Eval eval_lkd(const arma::vec& par, const LKDData& D, int order, double mu_
     double c = 0.0;
     if (wall) {
       c = eta_phi[i] - softp;
-      // A point on the wall is a difference of two rounded logarithms, each at most 30 in size
-      if (mu_b > 0.0 ? !(c > 0.0) : !(c >= -1e-12)) return E;
+      // The slack of a point on the wall is zero up to rounding; the law is smooth across it and is evaluated as it is
+      if (mu_b > 0.0 ? !(c > 0.0) : !(c >= -allow[i])) return E;
     }
     const int cap = (D.caps != nullptr && (*D.caps)[i] > 0) ? (*D.caps)[i] : 0;
     const bool trunc = cap > 0 || D.truncated(phi, be);
@@ -557,6 +565,8 @@ ltr::Fit wall_phase(const LKDData& D, const ltr::Fit& start, const ltr::Options&
       q.elem(fr) = z;
       const double sp = beta ? std::log1p(std::exp(q[ib])) : 0.0;
       q.elem(px + pv) = Mi * (sp - Za * q.subvec(px, ib - 1));
+      // Close rows far from the origin give M a large inverse: this correction puts their slacks back at zero
+      if (m > 1) q.elem(px + pv) += Mi * (sp - Za * q.subvec(px, ib - 1));
       return q;
     };
     auto jacobian = [&](const arma::vec& q) {
@@ -617,7 +627,9 @@ ltr::Fit wall_phase(const LKDData& D, const ltr::Fit& start, const ltr::Options&
     bool kkt = lambda[worst] >= 0.0;
     double total = arma::accu(lambda);
     if (!kkt && m == pz) {
-      const arma::mat Zt = D.Z.rows(arma::find(slack(par) < 1e-9));
+      const double sp = beta ? std::log1p(std::exp(par[ib])) : 0.0;
+      const arma::vec c = slack(par), near = D.wall_allowance(par.subvec(px, ib - 1), sp, 1e-9);
+      const arma::mat Zt = D.Z.rows(arma::find(c < near));
       const arma::vec gd = out.ev.grad.subvec(px, ib - 1), x = ltr::nnls(Zt.t(), -gd);
       kkt = arma::norm(Zt.t() * x + gd) < 1e-8 * std::max(1.0, arma::norm(gd));
       total = arma::accu(x);

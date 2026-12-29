@@ -603,3 +603,58 @@ test_that("an inflated NB1 is also searched from its submodels moved to the boun
   # A change in the last place of the covariate does not decide whether a submodel counts as held by the bound
   for (last in c(-1, 1)) expect_gt(best(497, ~h, last), -30.90)
 })
+
+test_that("a point on the wall of the full domain is admissible for a covariate far from its origin", {
+  y <- rep(c(0L, 1L, 2L, 4L, 7L), 4)
+  X <- matrix(1, 20, 1)
+  value <- function(origin, slope, eta.beta, slack = 0) {
+    d <- c(log1p(exp(eta.beta)) - origin * slope + slack, slope)
+    lagrangereg:::lkd_fit_cpp(c(1, d, eta.beta), y, X, cbind(1, origin + rep(0:1, each = 10)), rep(0, 20),
+                              3L, 1L, -1L, 0L, 1e-9, 1e-8, FALSE)
+  }
+  for (origin in c(2020, 2e4, 1e6)) for (slope in seq(0.03, 0.9, length.out = 12)) {
+    f <- value(origin, slope, 0.5)
+    expect_true(f$valid)
+    expect_equal(f$ll, value(0, slope, 0.5)$ll, tolerance = 1e-9)
+    # A slack of half the allowance is accepted
+    expect_true(value(origin, slope, 0.5, -8 * .Machine$double.eps * origin * slope)$valid)
+    # The allowance is the rounding error of the predictor: a point further outside is refused
+    expect_false(value(origin, slope, 0.5, -2e-12 - 1e-14 * origin * slope)$valid)
+  }
+  expect_false(value(0, 0.5, 0.5, -1e-11)$valid)
+})
+
+test_that("the last place of a year or a date does not change a fit on the wall of the full domain", {
+  fits <- function(d, family) lapply(-2:2, function(k) {
+    suppressWarnings(lkdreg(y ~ 1, ~ z, data = transform(d, z = z * (1 + k * .Machine$double.eps)), family = family,
+                            regime = "full"))
+  })
+  ll <- function(f) vapply(f, function(g) as.numeric(g$logLik), 0)
+  for (case in list(list(88, 2020:2021, "LKD"), list(255, 2020:2021, "GPD"), list(256, 20000:20006, "LKD"),
+                    list(10, 20000:20001, "GPD"))) {
+    set.seed(case[[1]])
+    z <- sample(case[[2]], 20, TRUE)
+    y <- rbinom(20, 5, 0.4) * rbinom(20, 1, plogis(2 * (z - mean(z)) / sd(z)))
+    v <- ll(fits(data.frame(y, z), case[[3]]))
+    expect_equal(v, rep(max(v), 5), tolerance = 1e-8)
+  }
+  # Two equal samples meet the wall in both groups, at an NB1 law
+  set.seed(8)
+  v <- rnbinom(40, mu = 4, size = 2)
+  d <- data.frame(y = c(v, sample(v)), z = 1e6 + rep(0:1, each = 40))
+  f <- fits(d, "LKD")
+  expect_equal(ll(f), rep(as.numeric(lkdreg(y ~ 1, data = d, family = "NB1")$logLik), 5), tolerance = 1e-8)
+  expect_identical(vapply(f, function(g) as.integer(g$convergence), 0L), rep(4L, 5))
+})
+
+test_that("a fit on the wall has finite means for a covariate very far from its origin", {
+  set.seed(1)
+  z <- 1.7e9 + sample(0:20, 80, TRUE)
+  y <- ifelse(z > 1.7e9 + 10, rnbinom(80, mu = 4, size = 2), rpois(80, 4))
+  f <- suppressWarnings(lkdreg(y ~ 1, ~ z, regime = "full"))
+  expect_true(all(is.finite(fitted(f))))
+  expect_silent(expect_true(all(is.finite(predict(f, data.frame(z))))))
+  # Rows of new data beyond the wall have no mean
+  low <- 1.7e9 - 1e4 * sign(f$coefficients$dispersion[2])
+  expect_warning(expect_identical(unname(is.na(predict(f, data.frame(z = low)))), TRUE), "outside the domain")
+})
