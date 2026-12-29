@@ -744,7 +744,8 @@ lkdreg <- function(formula,
     first <- nb1_far(m, fit, starts, nested)
     k <- px + seq_len(pphi)
     low <- lapply(c(starts, nested), as.vector)
-    low <- unique(Filter(function(p) min(Z_phi %*% p[k]) < -300.0, low))
+    # At the bound too: a submodel held by it ends there up to rounding
+    low <- unique(Filter(function(p) min(Z_phi %*% p[k]) < -300.0 + 1e-6, low))
     low <- lapply(low, function(p) replace(p, k, p[k] * (-300.0 + 1e-9) / min(Z_phi %*% p[k])))
     if (!length(low) && is.null(best)) return(first)
     more <- best_fit(c(list(as.vector(fit$par)), low), list(), engine(m), screen = 6L)

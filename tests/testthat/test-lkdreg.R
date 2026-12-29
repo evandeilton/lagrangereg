@@ -587,9 +587,9 @@ test_that("a Poisson limit whose own fit did not converge keeps the code of that
 })
 
 test_that("an inflated NB1 is also searched from its submodels moved to the bound -300", {
-  best <- function(seed, zi) {
+  best <- function(seed, zi, last = 0) {
     set.seed(seed)
-    x <- exp(rnorm(20, 0, 2))
+    x <- exp(rnorm(20, 0, 2)) * (1 + last * .Machine$double.eps)
     w <- rnorm(20)
     d <- data.frame(x, w, h = rnorm(20), y = rbinom(20, 6, 0.4) * rbinom(20, 1, 0.8))
     suppressWarnings(lkdreg(y ~ 1, ~ 0 + x + w, zi, data = d, family = "NB1"))$logLik
@@ -600,4 +600,6 @@ test_that("an inflated NB1 is also searched from its submodels moved to the boun
   expect_gte(best(497, ~h), one - 1e-8)
   expect_gt(best(550, ~h), -28.20)
   expect_gt(best(284, ~h), -31.02)
+  # A change in the last place of the covariate does not decide whether a submodel counts as held by the bound
+  for (last in c(-1, 1)) expect_gt(best(497, ~h, last), -30.90)
 })
