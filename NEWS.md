@@ -32,6 +32,10 @@
   centers the columns of `formula`, each by its own mean; the coefficients are those
   of the covariates as given.
 * `qpdreg(link.s = "log")` accepts a `formula.s` without a constant, as in `~ 0 + x`.
+* `qpdreg()` with `link.s = "softmin"` or `"poly"`: towards the lower limit of `s`, where the slack
+  `min(p, q) + size * s` is lost in the rounding of `s`, the log-likelihood, the score and the Hessian are
+  computed from the slack itself, written as a sum of positive terms. Rows are no longer left out of the
+  domain by rounding there.
 * `lagrangereg()`: common entry point for both, with `update()` support.
 * All submodels of a fit share one model frame: `subset` and `na.action`,
   including `na.exclude`, select the same rows for all of them.

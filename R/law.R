@@ -141,7 +141,13 @@ cap_code <- function(t.cap) if (is.null(t.cap)) -1L else as.integer(t.cap)
 # s of the bounded models from its predictor eta
 dispersion_s <- function(eta, p, q, size, link.s, tau) {
   switch(link.s,
-    softmin = , poly = softmin_scale(p, q, size, link.s, tau) * (exp(eta) - 1.0),
+    softmin = , poly = {
+      s <- softmin_scale(p, q, size, link.s, tau) * (exp(eta) - 1.0)
+      # min(p, q) + n s > 0 for every eta; s is kept inside the domain where the slack is lost in its rounding.
+      # The mass function is evaluated with 1 - p, rounded, unless small_tail() exchanges p and q.
+      low <- ifelse(q < 1e-6, q, pmin(p, q, 1.0 - p))
+      pmax(s, -(low / size) * (1.0 - 2.0 * .Machine$double.eps))
+    },
     identity = eta,
     log = exp(eta)
   )

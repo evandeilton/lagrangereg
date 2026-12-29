@@ -136,6 +136,56 @@ inline SoftMinEval eval_softmin(double p, double tau) noexcept {
   return out;
 }
 
+// Below this predictor of the softmin and polynomial links, the slack p + n s = (p - m) + m exp(eta) > 0 is computed as a
+// sum of positive terms: from s = m (exp(eta) - 1) / n its relative error grows as exp(-eta), until its sign is lost.
+const double kLostSlack = -9.0;
+
+// s of the softmin and polynomial links for p <= 1/2, kept where min(p, q) + n s > 0
+inline double scaled_s(double m, double p, double n, double eta, double expm1_eta) noexcept {
+  const double s = (m / n) * expm1_eta;
+  return (eta < kLostSlack) ? std::max(s, -(p / n) * (1.0 - 2.0 * std::numeric_limits<double>::epsilon())) : s;
+}
+
+// Log-probability of the count n >= 2 in (p, eta, r) for the softmin and polynomial (tau = 1) links, p <= 1/2
+struct AllEvents {
+  bool valid = false;
+  double ll = 0.0, dp = 0.0, de = 0.0, dr = 0.0;
+  double dpp = 0.0, dpe = 0.0, dpr = 0.0, dee = 0.0, der = 0.0, drr = 0.0;
+};
+
+// P(n) = p prod_{j=1}^{n-1} (c + j r) / (1 - p + c + j r) with the slack c = p + n s = (p - m) + m exp(eta), a sum of
+// positive terms: m = p h, h = (1 + x)^(-1/tau), x = (p/q)^tau, and p - m = p (1 - h). es = exp(eta).
+inline AllEvents all_events(int n, double p, double tau, double es, double r, int order) noexcept {
+  AllEvents out;
+  const double q = 1.0 - p, N = n - 1.0;
+  const double x = std::exp(tau * (std::log(p) - std::log(q))), lh = -std::log1p(x) / tau;
+  const double h = std::exp(lh), gap = -std::expm1(lh), wq = x / (1.0 + x);
+  const double c = p * (gap + h * es);
+  // Smallest factor, and the end point that follows the largest one. As in use_small_tail(), a point with a
+  // probability of this size for an observed count is rejected.
+  const double B = (r >= 0.0) ? c + r : c + N * r, M = (r >= 0.0) ? c + n * r : c;
+  if (!(B >= kMinTail)) return out;
+  out.valid = true;
+  out.ll = std::log(p) + log_end_product(N, q, B, q + B, M, q + M, std::fabs(r));
+  if (order < 1) return out;
+  // Derivatives of c, those of p - m without cancellation
+  const double g1 = gap + h * wq / q, m1 = 1.0 - g1, g2 = (1.0 + tau) * h * wq / (1.0 + x) / (p * q * q);
+  const double cp = g1 + m1 * es, cpp = g2 * (1.0 - es), ce = p * h * es, cpe = m1 * es;
+  const FactorSums f = factor_sums(B, r, n, order), g = factor_sums(q + B, r, n, order);
+  const double d1 = f.s10 - g.s10;
+  out.dp = 1.0 / p + f.s10 * cp + g.s10 * (1.0 - cp);
+  out.de = d1 * ce;
+  out.dr = f.s11 - g.s11;
+  if (order < 2) return out;
+  out.dpp = -1.0 / p / p - f.s20 * cp * cp + g.s20 * (1.0 - cp) * (1.0 - cp) + d1 * cpp;
+  out.dpe = -(f.s20 * cp + g.s20 * (1.0 - cp)) * ce + d1 * cpe;
+  out.dpr = -f.s21 * cp - g.s21 * (1.0 - cp);
+  out.dee = (d1 - (f.s20 - g.s20) * ce) * ce;
+  out.der = -(f.s21 - g.s21) * ce;
+  out.drr = g.s22 - f.s22;
+  return out;
+}
+
 struct QPD2EvalPack {
   bool valid;
   bool range;       // rejected because a predictor left its representable range
@@ -245,6 +295,7 @@ QPD2EvalPack eval_qpd2_model(const arma::vec& par,
     double ds_dp = 0.0, d2s_dp2 = 0.0;
     double ds_de2 = 0.0, d2s_de22 = 0.0, d2s_dpde2 = 0.0;
     double dr_der = 0.0, d2r_der2 = 0.0;
+    bool lost_slack = false;
 
     if (model_code == 1 || model_code == 3) {
       if (link_s_code == 0 || link_s_code == 1) {
@@ -252,12 +303,13 @@ QPD2EvalPack eval_qpd2_model(const arma::vec& par,
         SoftMinEval sm = eval_softmin(pi, tau_use);
         const double es = std::exp(eta2[i]);
         const double esm1 = es - 1.0;
-        si = (sm.m / dn) * esm1;
+        si = scaled_s(sm.m, pi, dn, eta2[i], esm1);
         ds_dp = (sm.dm / dn) * esm1;
         d2s_dp2 = (sm.d2m / dn) * esm1;
         ds_de2 = (sm.m / dn) * es;
         d2s_de22 = ds_de2;
         d2s_dpde2 = (sm.dm / dn) * es;
+        lost_slack = ni >= 2 && eta2[i] < kLostSlack;
       } else if (link_s_code == 2) {
         si = eta2[i];
         ds_de2 = 1.0;
@@ -283,8 +335,17 @@ QPD2EvalPack eval_qpd2_model(const arma::vec& par,
       }
     }
 
-    QPD2Deriv d = qpd2_deriv_scalar(yi, ni, pi, si, ri, order, true);
-    if (!d.valid) return pack;
+    // Derivatives in (p, s, r) in d, or those of the count n in (p, eta2, r) in e
+    QPD2Deriv d{};
+    AllEvents e;
+    if (lost_slack && yi == ni) {
+      e = all_events(ni, pi, (link_s_code == 1) ? 1.0 : tau, std::exp(eta2[i]), ri, order);
+      if (!e.valid) return pack;
+      d.ll = e.ll;
+    } else {
+      d = qpd2_deriv_scalar(yi, ni, pi, si, ri, order, true);
+      if (!d.valid) return pack;
+    }
     total_ll += d.ll;
     const double lg = std::lgamma(dn + 1.0);
     round2 += lg * lg;
@@ -311,10 +372,11 @@ QPD2EvalPack eval_qpd2_model(const arma::vec& par,
 
     if (order >= 1) {
       // Total derivatives wrt (eta1, eta2, eta_r)
-      const double dl_dp_tot = d.dp + d.ds * ds_dp;
+      const double dl_dp_tot = d.dp + d.ds * ds_dp + e.dp;
+      const double dl_dr_tot = d.dr + e.dr;
       const double g1 = dl_dp_tot * le.dp;
-      const double g2 = d.ds * ds_de2;
-      const double g3 = d.dr * dr_der;
+      const double g2 = d.ds * ds_de2 + e.de;
+      const double g3 = dl_dr_tot * dr_der;
 
       const arma::rowvec xi = X.row(i);
       pack.grad.subvec(0, px - 1) += g1 * xi.t();
@@ -330,15 +392,15 @@ QPD2EvalPack eval_qpd2_model(const arma::vec& par,
 
       if (order >= 2) {
         // 2nd derivatives wrt (eta1, eta2, eta_r) by the chain rule
-        const double d2l_dp2_tot = d.dpp + 2.0 * d.dps * ds_dp + d.dss * ds_dp * ds_dp + d.ds * d2s_dp2;
+        const double d2l_dp2_tot = d.dpp + 2.0 * d.dps * ds_dp + d.dss * ds_dp * ds_dp + d.ds * d2s_dp2 + e.dpp;
         const double h11 = d2l_dp2_tot * le.dp * le.dp + dl_dp_tot * le.d2p;
 
         pack.hess.submat(0, 0, px - 1, px - 1) += h11 * (xi.t() * xi);
 
         if (model_code == 1 || model_code == 3) {
           const arma::rowvec zi = Z_s.row(i);
-          const double h12 = ((d.dps + d.dss * ds_dp) * ds_de2 + d.ds * d2s_dpde2) * le.dp;
-          const double h22 = d.dss * ds_de2 * ds_de2 + d.ds * d2s_de22;
+          const double h12 = ((d.dps + d.dss * ds_dp) * ds_de2 + d.ds * d2s_dpde2 + e.dpe) * le.dp;
+          const double h22 = d.dss * ds_de2 * ds_de2 + d.ds * d2s_de22 + e.dee;
 
           pack.hess.submat(0, px, px - 1, px + ps - 1) += h12 * (xi.t() * zi);
           pack.hess.submat(px, 0, px + ps - 1, px - 1) += h12 * (zi.t() * xi);
@@ -354,9 +416,9 @@ QPD2EvalPack eval_qpd2_model(const arma::vec& par,
         } else if (model_code == 3) {
           const arma::uword ir = px + ps;
           const arma::rowvec zi = Z_s.row(i);
-          const double h13 = (d.dpr + d.dsr * ds_dp) * le.dp * dr_der;
-          const double h23 = d.dsr * ds_de2 * dr_der;
-          const double h33 = d.drr * dr_der * dr_der + d.dr * d2r_der2;
+          const double h13 = (d.dpr + d.dsr * ds_dp + e.dpr) * le.dp * dr_der;
+          const double h23 = (d.dsr * ds_de2 + e.der) * dr_der;
+          const double h33 = (d.drr + e.drr) * dr_der * dr_der + dl_dr_tot * d2r_der2;
           pack.hess.submat(0, ir, px - 1, ir) += h13 * xi.t();
           pack.hess.submat(ir, 0, ir, px - 1) += h13 * xi;
           pack.hess.submat(px, ir, px + ps - 1, ir) += h23 * zi.t();
@@ -367,13 +429,26 @@ QPD2EvalPack eval_qpd2_model(const arma::vec& par,
 
       if (need_fisher) {
         // Exact O(n_i) canonical 3x3 Fisher transformed by Jacobian J_i = d(p, s, r) / d(eta1, eta2, eta_r)
-        arma::mat33 Ic = qpd2_canonical_fisher_scalar(ni, pi, si, ri);
-        arma::mat33 J(arma::fill::zeros);
+        arma::mat33 J(arma::fill::zeros), Ie(arma::fill::zeros);
         J(0, 0) = le.dp;
         J(1, 0) = ds_dp * le.dp;
         J(1, 1) = ds_de2;
         J(2, 2) = dr_der;
-        arma::mat33 Ie = J.t() * Ic * J;
+        if (!lost_slack) {
+          arma::mat33 Ic = qpd2_canonical_fisher_scalar(ni, pi, si, ri);
+          Ie = J.t() * Ic * J;
+        } else {
+          // The same sum over the counts, with the score of the count n from all_events()
+          for (int k = 0; k < ni; ++k) {
+            const QPD2Deriv dk = qpd2_deriv_scalar(k, ni, pi, si, ri, 1, false);
+            if (!dk.valid) continue;
+            const arma::vec3 gk = J.t() * arma::vec3{dk.dp, dk.ds, dk.dr};
+            Ie += std::exp(dk.ll) * (gk * gk.t());
+          }
+          const AllEvents en = all_events(ni, pi, (link_s_code == 1) ? 1.0 : tau, std::exp(eta2[i]), ri, 1);
+          const arma::vec3 gn{en.dp * le.dp, en.de, en.dr * dr_der};
+          if (en.valid) Ie += std::exp(en.ll) * (gn * gn.t());
+        }
 
         const arma::rowvec xi = X.row(i);
         pack.fisher.submat(0, 0, px - 1, px - 1) += Ie(0, 0) * (xi.t() * xi);
@@ -463,13 +538,15 @@ arma::mat qpd2_score_matrix(const arma::vec& par,
     const double pi = le.p;
 
     double si = 0.0, ri = 0.0, ds_dp = 0.0, ds_de2 = 0.0, dr_der = 0.0;
+    bool lost_slack = false;
     if (model_code == 1 || model_code == 3) {
       if (link_s_code == 0 || link_s_code == 1) {
         SoftMinEval sm = eval_softmin(pi, (link_s_code == 1) ? 1.0 : tau);
         const double es = std::exp(eta2[i]);
-        si = (sm.m / dn) * (es - 1.0);
+        si = scaled_s(sm.m, pi, dn, eta2[i], es - 1.0);
         ds_dp = (sm.dm / dn) * (es - 1.0);
         ds_de2 = (sm.m / dn) * es;
+        lost_slack = ni >= 2 && eta2[i] < kLostSlack;
       } else if (link_s_code == 2) {
         si = eta2[i]; ds_de2 = 1.0;
       } else {
@@ -482,16 +559,23 @@ arma::mat qpd2_score_matrix(const arma::vec& par,
       else { ri = std::exp(eta_r); dr_der = ri; }
     }
 
-    QPD2Deriv d = qpd2_deriv_scalar(yi, ni, pi, si, ri, 1, false);
-    const double g1 = (d.dp + d.ds * ds_dp) * le.dp;
+    // As in eval_qpd2_model(): d in (p, s, r), e in (p, eta2, r)
+    QPD2Deriv d{};
+    AllEvents e;
+    if (lost_slack && yi == ni) {
+      e = all_events(ni, pi, (link_s_code == 1) ? 1.0 : tau, std::exp(eta2[i]), ri, 1);
+    } else {
+      d = qpd2_deriv_scalar(yi, ni, pi, si, ri, 1, false);
+    }
+    const double g1 = (d.dp + d.ds * ds_dp + e.dp) * le.dp;
     Delta.submat(0, i, px - 1, i) = g1 * X.row(i).t();
     if (model_code == 1) {
-      Delta.submat(px, i, px + ps - 1, i) = (d.ds * ds_de2) * Z_s.row(i).t();
+      Delta.submat(px, i, px + ps - 1, i) = (d.ds * ds_de2 + e.de) * Z_s.row(i).t();
     } else if (model_code == 2) {
       Delta(px, i) = d.dr * dr_der;
     } else if (model_code == 3) {
-      Delta.submat(px, i, px + ps - 1, i) = (d.ds * ds_de2) * Z_s.row(i).t();
-      Delta(px + ps, i) = d.dr * dr_der;
+      Delta.submat(px, i, px + ps - 1, i) = (d.ds * ds_de2 + e.de) * Z_s.row(i).t();
+      Delta(px + ps, i) = (d.dr + e.dr) * dr_der;
     }
   }
   return Delta;
