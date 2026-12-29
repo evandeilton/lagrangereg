@@ -746,9 +746,15 @@ lkdreg <- function(formula,
     low <- lapply(c(starts, nested), as.vector)
     # At the bound too: a submodel held by it ends there up to rounding
     low <- unique(Filter(function(p) min(Z_phi %*% p[k]) < -300.0 + 1e-6, low))
-    low <- lapply(low, function(p) replace(p, k, p[k] * (-300.0 + 1e-9) / min(Z_phi %*% p[k])))
+    low <- lapply(low, function(p) {
+      d <- p[k] * -300.0 / min(Z_phi %*% p[k])
+      # Inside the bound by more than the rounding error of the predictor
+      slack <- min(1.0, max(1e-9, 1e-12 * max(abs(Z_phi) %*% abs(d))))
+      replace(p, k, d * (1.0 - slack / 300.0))
+    })
     if (!length(low) && is.null(best)) return(first)
-    more <- best_fit(c(list(as.vector(fit$par)), low), list(), engine(m), screen = 6L)
+    # Where rounding leaves no admissible start among them, the fit of the first search stays
+    more <- tryCatch(best_fit(c(list(as.vector(fit$par)), low), list(), engine(m), screen = 6L), error = function(e) fit)
     if (more$ll <= first$ll + 1e-8 && is.null(best)) return(first)
     far <- nb1_far(m, more, starts, c(nested, best))
     if (far$ll <= first$ll + 1e-8) return(first)
