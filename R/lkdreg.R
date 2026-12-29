@@ -496,17 +496,26 @@ lkdreg <- function(formula,
         a[k] <- a[k] + slope
         out <- c(out, list(a))
       }
-      # Counts are all zero beyond the most extreme positive count: a step in the inflation
-      # probability placed there is a separation that always raises the likelihood
+      # Counts are all zero beyond the most extreme positive count: a step in the inflation probability there is a
+      # separation. Where zeros share the value of that count, a step at the value leaves their probability free
       for (k in vary) for (sgn in c(-1.0, 1.0)) {
         v <- sgn * V_zi[, k]
         cut <- max(v[y > 0L], -Inf)
-        if (!is.finite(cut) || !any(v > cut)) next
-        slope <- 40.0 / max(min(v[v > cut]) - cut, 1e-3 * sdv[k])
-        a <- -slope * (cut + min(v[v > cut])) / 2 * const_v
-        a[k] <- a[k] + sgn * slope
-        a <- a * min(1.0, 5e4 / max(abs(V_zi %*% a)))
-        out <- c(out, list(structure(a, separation = TRUE)))
+        if (!is.finite(cut)) next
+        tie <- value_tie(v)
+        step <- function(at, gap) {
+          slope <- 40.0 / max(gap, 1e-3 * sdv[k])
+          a <- -slope * at * const_v
+          a[k] <- a[k] + sgn * slope
+          a <- a * min(1.0, 5e4 / max(abs(V_zi %*% a)))
+          list(structure(a, separation = TRUE))
+        }
+        beyond <- v[v > cut + tie]
+        if (length(beyond)) out <- c(out, step((cut + min(beyond)) / 2, min(beyond) - cut))
+        if (any(y == 0L & abs(v - cut) <= tie)) {
+          # The nearest other value is at -20 or 20: farther out the score vanishes and a limit looks like a maximum
+          out <- c(out, step(cut, 2.0 * min(abs(v - cut)[abs(v - cut) > tie])))
+        }
       }
     }
     out
@@ -719,8 +728,11 @@ lkdreg <- function(formula,
       for (v in ways) {
         ray <- lapply(2^seq(-10, 8), function(h) c(w$g, -h * v / min(Z_phi %*% v), w$a))
         val <- vapply(ray, value, 0.0)
-        peak <- val > -Inf & val >= c(-Inf, val[-length(val)]) & val >= c(val[-1L], -Inf)
-        starts <- c(starts, ray[peak])
+        # Towards the limit the values are constant up to rounding. Such a plateau gives one start, its first point,
+        # where the score is largest
+        tie <- 1e-10 * pmax(1.0, abs(val))
+        peak <- val > -Inf & val >= pmax(c(-Inf, val[-length(val)]), c(val[-1L], -Inf)) - tie
+        starts <- c(starts, ray[peak & !c(FALSE, peak[-length(peak)])])
       }
     }
     far <- best_fit(starts, nested, run, screen = 6L)

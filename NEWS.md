@@ -31,6 +31,9 @@
   probability one to the zeros beyond the most extreme positive count. Their search
   centers the columns of `formula`, each by its own mean; the coefficients are those
   of the covariates as given.
+* `formula.zi` with covariates is also started from an inflation probability that changes from zero to one at the
+  most extreme covariate value with a positive count, where zeros share it. Values of a covariate that differ only
+  by rounding count as one value in the starts of `lkdreg()` and `qpdreg()`.
 * `qpdreg(link.s = "log")` accepts a `formula.s` without a constant, as in `~ 0 + x`.
 * `qpdreg()` with `link.s = "softmin"` or `"poly"`: towards the lower limit of `s`, where the slack
   `min(p, q) + size * s` is lost in the rounding of `s`, the log-likelihood, the score and the Hessian are

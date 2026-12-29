@@ -191,6 +191,52 @@ test_that("positive_direction() finds a combination of columns that is positive 
   }
 })
 
+test_that("values of a covariate that differ by rounding are one value", {
+  tie <- lagrangereg:::value_tie
+  eps <- .Machine$double.eps
+  # Constant columns and ranges at the rounding level have a tie above their differences
+  expect_identical(tie(c(0, 0, 0)), 0)
+  expect_gt(tie(c(3, 3 * (1 + eps))), 3 * eps)
+  # Two values, 0.1 and 0.1 + 1e-6, a time stamp in seconds and a cluster with an outlier stay distinct
+  expect_lt(tie(c(0, 1)), 1)
+  expect_lt(tie(c(0.1, 0.1 + 1e-6, 1)), 1e-6)
+  expect_lt(tie(1.7e9 + 0:1), 1)
+  expect_lt(tie(c(0, 1, 1e6)), 1)
+  # Rounding of values far from their origin is above 1e-8 of a short range
+  expect_gt(tie(1.7e9 + c(0, 0.5)), 4 * eps * 1.7e9)
+})
+
+test_that("the start of a separated inflation does not depend on the last place of a covariate", {
+  x <- c(6, 5, 5, 7, 9, 7, 3, 10, 6, 8, 6, 8, 10, 3, 7, 9, 6, 4, 7, 0) / 10
+  o <- c(-26, -25, 15, 19, 34, 7, -20, -20, -8, -15, 21, 45, -35, 9, 45, -47, -2, -4, 26, 23) / 100
+  y <- c(0, 1, 4, 5, 4, 0, 1, 2, 2, 3, 3, 1, 0, 4, 2, 2, 1, 0, 3, 4)
+  fit <- function(x) {
+    suppressWarnings(lkdreg(y ~ x + offset(o), formula.zi = ~x, data = data.frame(x, y, o), family = "Poisson"))
+  }
+  # A zero and a positive count share the largest x: the maximum has all its inflation there
+  for (last in list(0, c(-1, 2, 0, 1, -3, 3), c(2, -2, 1, 0, 3))) {
+    f <- fit(x * (1 + rep_len(last, 20) * .Machine$double.eps))
+    expect_equal(f$logLik, -33.8301579, tolerance = 1e-8)
+    expect_lt(max(f$pi[x < 1]), 1e-6)
+    expect_true(all(f$pi[x == 1] > 0.1 & f$pi[x == 1] < 0.9))
+  }
+  # Two values of the covariate, both with zeros and positive counts: the inflation is free in each group
+  g <- rep(0:1, each = 10)
+  y <- c(0, 0, 0, 3, 4, 2, 5, 3, 4, 2, 0, 0, 0, 0, 0, 0, 2, 3, 4, 3)
+  f <- lkdreg(y ~ g, formula.zi = ~g, family = "Poisson")
+  alone <- vapply(0:1, function(k) lkdreg(y[g == k] ~ 1, formula.zi = ~1, family = "Poisson")$logLik, 0)
+  expect_equal(f$logLik, sum(alone), tolerance = 1e-8)
+})
+
+test_that("the inflation of a group with zeros only is reported as a limit", {
+  # The probability of the second group tends to one: its coefficient has no finite value and no standard error
+  y <- c(0, 0, 0, 0, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0)
+  g <- rep(0:1, c(9, 6))
+  f <- lkdreg(y ~ 1, formula.zi = ~g, family = "Poisson")
+  expect_identical(f$convergence, 7L)
+  expect_true(is.na(sqrt(diag(vcov(f)))[["zi:g"]]))
+})
+
 test_that("the full LKD is the GPD on the wall when the dispersion covariate has both signs", {
   set.seed(8)
   d <- data.frame(z = rnorm(80), x = rnorm(80))
@@ -657,4 +703,18 @@ test_that("a fit on the wall has finite means for a covariate very far from its 
   # Rows of new data beyond the wall have no mean
   low <- 1.7e9 - 1e4 * sign(f$coefficients$dispersion[2])
   expect_warning(expect_identical(unname(is.na(predict(f, data.frame(z = low)))), TRUE), "outside the domain")
+})
+
+test_that("the search of the NB1 near its Poisson limit does not depend on the last place of the covariates", {
+  x <- c(0.454, 0.243, 3.08, 0.715, 2.56, 3.91, 0.295, 0.492, 1.87, 0.89, 2.62, 0.575, 1.39, 1.37, 0.513,
+         5.96, 2.81, 2.82, 0.48, 0.596, 2.49, 0.671, 0.59, 5.65, 0.461, 1.64, 2.18, 1.67, 1.4, 1.75)
+  z <- c(2010, 2000, 2000, 2000, 1990, 2010, 2000, 2010, 2010, 2000, 2000, 1990, 2000, 1990, 2000,
+         2000, 2000, 2010, 2000, 1990, 1990, 1990, 2010, 2000, 2010, 2000, 2000, 2000, 2000, 2000)
+  y <- c(2, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 1, 0, 1, 0, 0, 0, 2, 1, 1, 0, 0, 0)
+  # The profile towards the limit is flat up to rounding, and the maximum is reached from the start of that plateau
+  for (last in -3:3) {
+    one <- 1 + last * .Machine$double.eps
+    f <- suppressWarnings(lkdreg(y ~ x, ~ 0 + z + x, data = data.frame(x = x * one, z = z * one, y), family = "NB1"))
+    expect_gt(f$logLik, -20.6093)
+  }
 })

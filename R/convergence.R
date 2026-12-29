@@ -328,6 +328,10 @@ truncated_starts <- function(fit) {
 # Columns that are not constant, up to rounding and in any unit
 varying <- function(X) apply(X, 2L, function(v) diff(range(v)) > 1e-10 * max(abs(v)))
 
+# Values of a covariate closer than this are one value. 1e-8 of the range changes a predictor within the bounds
+# +-1e5 by at most 2e-3; the second term is the rounding error of values far from their origin.
+value_tie <- function(v) max(1e-8 * diff(range(v)), 8.0 * .Machine$double.eps * max(abs(v)))
+
 # Centers of the columns of a design with a constant, and unit with X unit = 1 exactly and zeros in the
 # centered columns. NULL when there is nothing to center.
 centering <- function(X, const_x) {

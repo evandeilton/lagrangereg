@@ -418,6 +418,7 @@ qpdreg <- function(formula,
         v0 <- sgn * Z_s[, j]
         # The last two cut points leave only the one or two most extreme values above them
         ends <- sort(unique(v0), decreasing = TRUE)
+        ends <- ends[c(TRUE, -diff(ends) > value_tie(v0))]
         ends <- if (length(ends) > 3L) (ends[1:2] + ends[2:3]) / 2 else numeric(0)
         for (cut in c(quantile(v0, c(0.2, 0.5, 0.8), names = FALSE), ends)) {
           low <- if (link.s == "log") -8 else 0

@@ -207,3 +207,14 @@ test_that("the count on the side of min(p, q) has its exact log-probability, sco
     }
   }
 })
+
+test_that("the cut points of the starts of s do not depend on the last place of a covariate", {
+  d <- data.frame(x = c(0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0), y = c(1, 4, 5, 5, 1, 4, 2, 4, 3, 6, 4, 6),
+                  z = c(2008, 1993, 1992, 1992, 1990, 1997, 2006, 2000, 2005, 1990, 1992, 1992),
+                  n = c(3, 8, 10, 6, 2, 7, 3, 5, 6, 7, 8, 10))
+  ll <- vapply(list(0, c(-1, 2, 0, 1, -3, 3), c(2, -2, 1, 0, 3), c(-1, 1)), function(last) {
+    d$z <- d$z * (1 + rep_len(last, 12) * .Machine$double.eps)
+    suppressWarnings(qpdreg(cbind(y, n - y) ~ x, ~z, data = d, link = "cloglog", link.s = "log"))$logLik
+  }, 0)
+  expect_equal(ll, rep(ll[1], 4), tolerance = 1e-8)
+})
