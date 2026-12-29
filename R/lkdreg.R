@@ -576,6 +576,25 @@ lkdreg <- function(formula,
     w
   }
 
+  # Solution w of a submodel as a point of the truncated GPD or LKD. At eta.beta = -30, for a GPD, beta = 1e-13 changes the
+  # term of a count k in the support, near zero, by beta (1 - k / 2), and log(phi) + h changes it by h k / 2: when this
+  # excludes an observed count, h = beta and an allowance for the rounding of the predictors keep it in the support. The
+  # allowance is doubled where the coefficients are mapped to covariates far from their origin.
+  inside_support <- function(w, m) {
+    up <- if (!m$z) 1.0 else if (is.null(const_z)) above_z else const_z
+    if (m$regime == "full" || !m$fam %in% c("GPD", "LKD") || is.null(up)) return(w)
+    valid <- function(w) isTRUE(engine(m)(unlist(w, use.names = FALSE), maxit = 0L)$valid)
+    if (valid(w)) return(w)
+    Z <- if (m$z) Z_phi else one
+    # The term changes with log(mu) at most 2 / sqrt(phi) times as fast as with log(phi)
+    size <- abs(Z) %*% abs(w$d) + 2.0 * exp(-(Z %*% w$d) / 2) * (abs(X) %*% abs(w$g) + abs(off))
+    for (k in 0:20) {
+      inside <- replace(w, "d", list(w$d + (plogis(-30.0) + 2^k * 8.0 * .Machine$double.eps * max(size)) * up))
+      if (valid(inside)) return(inside)
+    }
+    w
+  }
+
   solved <- list()
   solve_model <- function(m) {
     key <- paste(unlist(m), collapse = "/")
@@ -781,7 +800,7 @@ lkdreg <- function(formula,
       s <- structure(unlist(interior(w, m), use.names = FALSE), em = em, keep = keep, base = attr(w, "ll"))
       starts <<- c(starts, list(s))
     }
-    nest <- function(w) nested <<- c(nested, list(unlist(w, use.names = FALSE)))
+    nest <- function(w) nested <<- c(nested, list(unlist(inside_support(w, m), use.names = FALSE)))
     up <- if (m$z) const_z else 1.0
 
     if (m$z && !is.null(const_z)) {

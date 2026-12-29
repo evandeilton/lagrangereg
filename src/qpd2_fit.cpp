@@ -601,9 +601,14 @@ List qpd2_fit_cpp(const arma::vec& par_init,
                   double gradtol,
                   bool compute_fisher,
                   bool trace) {
-  arma::vec scale = ltr::column_scale(X);
+  // Without iterations the designs keep their units: next to a wall of the domain the rounding of rescaled
+  // parameters can move the point to the other side
+  auto unit = [maxit](const arma::mat& M) {
+    return maxit > 0 ? ltr::column_scale(M) : arma::vec(M.n_cols, arma::fill::ones);
+  };
+  arma::vec scale = unit(X);
   const arma::mat Xs = X.each_row() / scale.t();
-  const arma::vec scale_s = ltr::column_scale(Z_s);
+  const arma::vec scale_s = unit(Z_s);
   const arma::mat Zs = Z_s.each_row() / scale_s.t();
   if (model_code == 1 || model_code == 3) scale = arma::join_cols(scale, scale_s);
   if (model_code >= 2) scale = arma::join_cols(scale, arma::vec(1, arma::fill::ones));

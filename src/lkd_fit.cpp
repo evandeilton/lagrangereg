@@ -782,6 +782,17 @@ List lkd_result(ltr::Fit& f, const arma::vec& scale, const LKDData& D, const Cen
     _["dropped"] = arma::conv_to<std::vector<int>>::from(dropped));
 }
 
+// Evaluation of the point `par` itself, without iterations. Next to an edge of the support the rounding of rescaled
+// parameters can move a point to the other side, so the designs D of the reported coefficients alone admit it.
+List lkd_point(const arma::vec& par, const LKDData& D) {
+  ltr::Fit f;
+  f.par = par;
+  f.ev = eval_lkd(par, D, 2, 0.0);
+  f.code = f.ev.valid ? ltr::MAXIT : ltr::BADSTART;
+  ltr::check_supremum(f);
+  return lkd_result(f, arma::vec(par.n_elem, arma::fill::ones), D);
+}
+
 arma::vec par_scale(const LKDData& D) {
   arma::vec s = ltr::column_scale(D.X);
   if (D.has_phi()) s = arma::join_cols(s, ltr::column_scale(D.Z));
@@ -867,6 +878,7 @@ List lkd_fit_cpp(const arma::vec& par_init,
   const arma::vec w(y.n_elem, arma::fill::ones);
   LKDData D{y, X, Z_phi, nullptr, offset, w, model_code, regime_code, t_cap};
   D.nb1_low = nb1_low;
+  if (maxit == 0) return lkd_point(par_init, D);
   const arma::vec scale = par_scale(D);
   const arma::mat Xs = X.each_row() / ltr::column_scale(X).t();
   const arma::mat Zs = Z_phi.each_row() / ltr::column_scale(Z_phi).t();
@@ -940,6 +952,18 @@ List zilkd_fit_cpp(const arma::vec& count_par_init,
   }
   LKDData S{y, Xs, Zs, &Vs, offset, w, model_code, regime_code, t_cap, nullptr, centered};
   S.nb1_low = nb1_low;
+
+  if (maxit == 0 && em_iter == 0) {
+    // The point is evaluated in the design X, and `searched` returns it as given
+    const arma::vec given = arma::join_cols(count_par_init, alpha_init);
+    arma::vec at = given;
+    if (centered != nullptr) at.head(X.n_cols) = (centering.back * par.head(X.n_cols)) / scale.head(X.n_cols);
+    List out = lkd_point(at, D);
+    if (centered != nullptr) out["searched"] = given;
+    out["count.par"] = arma::vec(at.head(nc));
+    out["alpha"] = arma::vec(at.tail(pv));
+    return out;
+  }
 
   arma::mat obs;
   ltr::Eval cur = eval_lkd(par, S, 1, 0.0, &obs);

@@ -42,6 +42,9 @@
 * `lkdreg(regime = "full")`: a point on the boundary `phi (1 - beta) = 1` is recognized up to the rounding error of
   the dispersion predictor. With a dispersion covariate far from its origin, such as a year or a date, solutions on
   this boundary are kept and have finite fitted means.
+* The log-likelihood of the truncated LKD is not below that of the GPD, its submodel, where the GPD solution lies next
+  to an edge of the support, when the dispersion has a constant or a combination of its columns is positive in every
+  row. Solutions of submodels are evaluated with the covariates as given.
 * `lagrangereg()`: common entry point for both, with `update()` support.
 * All submodels of a fit share one model frame: `subset` and `na.action`,
   including `na.exclude`, select the same rows for all of them.

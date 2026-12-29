@@ -718,3 +718,74 @@ test_that("the search of the NB1 near its Poisson limit does not depend on the l
     expect_gt(f$logLik, -20.6093)
   }
 })
+
+test_that("the LKD is not below the GPD where the GPD ends at an edge of the support", {
+  gap <- function(d, zi = NULL, cap = NULL) {
+    f <- function(family) suppressWarnings(lkdreg(y ~ x, ~ z, zi, data = d, family = family, t.cap = cap))$logLik
+    f("LKD") - f("GPD")
+  }
+  # The law of the second row is nearly degenerate at its count 3. A change in the last place of the covariates
+  # decides the side of the edge after rounding, and beta at its lower bound moves the edge
+  d <- data.frame(
+    x = c(0.5, 0.5, 0.4, 0.6, 0.6, 0.5, 0.5, 0.7, 0.1, 0.7, 1, 0.7),
+    z = c(2.98, 8.26, 1.33, 1.04, 0.84, 0.6, 0.83, 0.35, 0.91, 1.23, 1.34, 0.89),
+    o = c(-0.25, 0.26, 0.04, 0.28, 0.38, 0.18, -0.02, -0.51, 0, -0.46, 0.17, -0.35),
+    y = c(1, 3, 1, 0, 0, 0, 0, 0, 3, 1, 2, 0)
+  )
+  for (last in c(-4, 0, 12)) {
+    u <- 1 + last * .Machine$double.eps
+    e <- transform(d, x = x * u, z = z * u)
+    f <- function(family) suppressWarnings(lkdreg(y ~ x + offset(o), ~ z, data = e, family = family, t.cap = 6))$logLik
+    expect_gte(f("LKD"), f("GPD") - 1e-8)
+  }
+  for (s in c(4, 9, 17, 31)) {
+    set.seed(s)
+    n <- sample(8:16, 1)
+    d <- data.frame(x = round(runif(n), 1), z = round(exp(rnorm(n)), 2), y = rpois(n, 1.2))
+    if (s %% 2) d$y[which.max(d$z)] <- 3L
+    cap <- max(d$y) + 3L
+    expect_gte(gap(d), -1e-8)
+    expect_gte(gap(d, cap = cap), -1e-8)
+    expect_gte(gap(d, ~ 1, cap), -1e-8)
+  }
+})
+
+test_that("an evaluation without iterations returns the point as given, on the side of the edge where it lies", {
+  set.seed(1)
+  n <- 12
+  X <- cbind(1, runif(n))
+  Z <- cbind(1, runif(n))
+  y <- rep(c(0L, 1L, 3L), 4)
+  sides <- c(0, 0)
+  for (i in 1:200) {
+    # The term w (mu - 3) + 3 of the count 3 in row 3 is zero up to rounding
+    d <- c(runif(1, -6, -4), runif(1))
+    g2 <- runif(1)
+    g <- c(log(3 - 3 * exp(sum(Z[3, ] * d) / 2)) - X[3, 2] * g2, g2)
+    f <- lagrangereg:::lkd_fit_cpp(c(g, d), y[3], X[3, , drop = FALSE], Z[3, , drop = FALSE], 0, 1L, 2L, -1L, 0L, 1e-9, 1e-8, FALSE)
+    expect_identical(as.vector(f$par), c(g, d))
+    # The law of the predictors as given decides
+    ll <- lagrangedist::dlkd(3, exp(sum(X[3, ] * g)), exp(sum(Z[3, ] * d)), 0, log = TRUE, truncate = TRUE)
+    expect_identical(f$valid, is.finite(ll))
+    sides[1 + f$valid] <- sides[1 + f$valid] + 1
+  }
+  expect_true(all(sides > 20))
+})
+
+test_that("the inflated LKD is not below the GPD at an edge of the support for a covariate far from its origin", {
+  gap <- function(x, z, y) {
+    f <- function(family) suppressWarnings(lkdreg(y ~ x, ~ z, ~ 1, family = family, regime = "truncated"))
+    fit <- f("LKD")
+    # The point of the submodel is not a run that reached the iteration limit
+    expect_identical(as.integer(fit$convergence), 3L)
+    fit$logLik - f("GPD")$logLik
+  }
+  # Day numbers
+  expect_gte(gap(c(20110, 20601, 20196, 20240, 20857, 20164, 20146, 20597, 20276, 20581, 20664),
+                 c(0.15, 0.47, 29.86, 0.06, 8.07, 3.21, 0.96, 2.2, 0.27, 0.43, 0.59),
+                 c(2, 0, 3, 0, 2, 0, 3, 1, 0, 0, 0)), -1e-8)
+  # The rounding of the predictors is larger here
+  expect_gte(gap(c(1700029, 1700046, 1700019, 1700016, 1700039, 1700011, 1700014, 1700024),
+                 c(0.39, 0.85, 0.66, 0.11, 0.47, 0.17, 4.08, 0.26),
+                 c(0, 1, 1, 3, 0, 0, 3, 0)), -1e-5)
+})
