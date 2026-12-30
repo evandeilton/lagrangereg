@@ -514,9 +514,14 @@ lkdreg <- function(formula,
   }
   in_given <- !is.null(origin) && any(origin$center != 0.0)
 
-  # Poisson regression and the Pearson dispersion supply the starting values
-  pois_fit <- glm.fit(X, y, offset = off, family = poisson())
-  gamma0 <- unname(coef(pois_fit))
+  # Poisson regression and the Pearson dispersion supply the starting values. Without a constant the iterations of
+  # glm.fit() can diverge for large counts, and the engine of this package gives the coefficients instead
+  gamma0 <- tryCatch(
+    unname(coef(suppressWarnings(glm.fit(X, y, offset = off, family = poisson())))),
+    error = function(e) {
+      lkd_fit_cpp(numeric(px), y, X, matrix(1.0, n, 1L), off, 0L, 0L, -1L, 500L, 1e-10, 1e-8, FALSE)$par
+    }
+  )
   gamma0[is.na(gamma0)] <- 0.0
   mu0 <- pmax(exp(as.vector(X %*% gamma0 + off)), 1e-4)
   phi_p <- max(1e-3, sum((y - mu0)^2 / mu0) / max(1, n - px))

@@ -17,6 +17,8 @@
   values and can reach a higher maximum.
 * `lagrangereg.control()` has the argument `nstart`: further starting values for a deeper
   search, from a fixed sequence that leaves `.Random.seed` as it is.
+* `lkdreg()` no longer stops with an error of `glm.fit()` for large counts and a mean without
+  a constant.
 
 # lagrangereg 0.1.1
 

@@ -791,3 +791,19 @@ test_that("the inflated LKD is not below the GPD at an edge of the support for a
                  c(0.39, 0.85, 0.66, 0.11, 0.47, 0.17, 4.08, 0.26),
                  c(0, 1, 1, 3, 0, 0, 3, 0)), -1e-5)
 })
+
+test_that("large counts are fitted where glm.fit() diverges for a mean without a constant", {
+  set.seed(3)
+  x <- rnorm(50)
+  y <- rpois(50, 3e4 * exp(0.3 * x))
+  expect_error(suppressWarnings(glm.fit(cbind(x), y, family = poisson())))
+  loglik <- function(b, off = 0) sum(dpois(y, exp(b * x + off), log = TRUE))
+  best <- optimize(loglik, c(-50, 50), maximum = TRUE, tol = 1e-10)
+  fit <- suppressWarnings(lkdreg(y ~ 0 + x, family = "Poisson"))
+  expect_equal(fit$logLik, best$objective, tolerance = 1e-10)
+  expect_equal(unname(coef(fit)), best$maximum, tolerance = 1e-6)
+  # The dispersion models contain the Poisson
+  for (family in c("GPD", "NB1")) {
+    expect_gt(suppressWarnings(lkdreg(y ~ 0 + x, family = family))$logLik, fit$logLik)
+  }
+})
