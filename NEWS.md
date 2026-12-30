@@ -12,6 +12,11 @@
   covariates in `formula.s`.
 * QPD2 fits take about half the time, and most LKD fits to counts of 1e6 or more take
   seconds.
+* Zero-inflated fits with two or more covariates in `formula.zi`, NB1 fits with covariates in
+  `formula.phi`, and LKD fits whose mean or dispersion has no constant use more starting
+  values and can reach a higher maximum.
+* `lagrangereg.control()` has the argument `nstart`: further starting values for a deeper
+  search, from a fixed sequence that leaves `.Random.seed` as it is.
 
 # lagrangereg 0.1.1
 

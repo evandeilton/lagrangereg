@@ -527,6 +527,83 @@ sim_zinb1 <- function(seed) {
   data.frame(x, w, z, y)
 }
 
+test_that("zero-inflated fits reach maxima where several covariates separate zeros", {
+  best <- c("39006" = -56.0032, "18006" = -109.8712, "11006" = -48.6813)
+  for (seed in names(best)) {
+    d <- sim_zinb1(as.integer(seed))
+    fit <- function(d) lkdreg(y ~ x + z, ~ w, ~ x + w, data = d, family = "NB1")
+    f <- fit(d)
+    expect_gt(f$logLik, best[[seed]] - 1e-3)
+    # The order of the rows and the origin of a covariate do not matter
+    expect_equal(fit(d[rev(seq_len(nrow(d))), ])$logLik, f$logLik, tolerance = 1e-7)
+    expect_equal(fit(transform(d, x = x + 10))$logLik, f$logLik, tolerance = 1e-7)
+  }
+})
+
+test_that("separating_directions() finds half-spaces with zeros only", {
+  d <- sim_zinb1(39006)
+  V <- cbind(d$x, d$w)
+  mu <- rep(1, nrow(d))
+  dirs <- lagrangereg:::separating_directions(d$y, V, mu)
+  expect_gt(length(dirs), 1L)
+  held <- vapply(dirs, function(u) {
+    v <- drop(V %*% u)
+    sum(v[d$y == 0] > max(v[d$y > 0]))
+  }, 0)
+  expect_true(all(held > 0))
+  # At least as many zeros as either covariate alone separates
+  one <- vapply(list(V[, 1], -V[, 1], V[, 2], -V[, 2]), function(v) sum(v[d$y == 0] > max(v[d$y > 0])), 0)
+  expect_gte(max(held), max(one))
+  # No zero is beyond the positive counts in any direction
+  expect_length(lagrangereg:::separating_directions(c(0L, rep(1L, 8)), rbind(0, cbind(cos(1:8), sin(1:8))), rep(1, 9)), 0L)
+})
+
+test_that("nstart adds reproducible starts and keeps the random number generator", {
+  d <- sim_zinb1(24006)
+  set.seed(5)
+  seed <- .Random.seed
+  f0 <- lkdreg(y ~ x + z, ~ w, ~ x + w, data = d, family = "NB1")
+  f1 <- lagrangereg(y ~ x + z, formula.phi = ~ w, formula.zi = ~ x + w, data = d, family = "NB1", nstart = 60)
+  f2 <- lkdreg(y ~ x + z, ~ w, ~ x + w, data = d, family = "NB1", control = lagrangereg.control(nstart = 60))
+  expect_identical(.Random.seed, seed)
+  expect_identical(f1$logLik, f2$logLik)
+  expect_gte(f1$logLik, f0$logLik)
+  expect_identical(f1$control$nstart, 60L)
+  set.seed(2)
+  n <- 40L
+  b <- data.frame(x = rnorm(n), z = rnorm(n))
+  b$y <- rbinom(n, 8, rbeta(n, 2, 3))
+  for (link in c("identity", "log")) for (fam in c("QPD2", "QBD2", "BetaBinomial")) {
+    g <- function(k) qpdreg(cbind(y, 8 - y) ~ x, if (fam == "BetaBinomial") ~ 1 else ~ z, data = b, family = fam, link.r = link, nstart = k)
+    expect_gte(g(5)$logLik, g(0)$logLik)
+  }
+  for (fam in c("LKD", "GPD", "Poisson")) {
+    g <- function(k) lkdreg(y ~ x, data = b, family = fam, nstart = k)
+    expect_gte(g(5)$logLik, g(0)$logLik)
+  }
+  expect_error(lagrangereg.control(nstart = -1), "nstart")
+  expect_error(lagrangereg.control(nstart = 1.5), "nstart")
+  expect_error(lagrangereg.control(nstart = NA), "nstart")
+  expect_error(lagrangereg.control(nstart = "2"), "nstart")
+})
+
+test_that("search_more() leaves a maximum that no start improves and finds a higher one", {
+  # Two maxima, 0 at x = 0 and 1 at x = 3; x > 5 is inadmissible
+  run <- function(par, maxit = 500L, known = c(-Inf, -Inf)) {
+    ok <- par <= 5
+    top <- if (par > 1.5) 3 else 0
+    list(valid = ok, par = if (maxit > 0L) top else par, ll = if (!ok) -Inf else as.numeric(top == 3), convergence = 0L)
+  }
+  low <- run(0.2)
+  f <- lagrangereg:::search_more(low, run, 0, 1, identity, 30L)
+  expect_identical(f$ll, 1)
+  expect_identical(lagrangereg:::search_more(f, run, 0, 1, identity, 30L), f)
+  p <- lagrangereg:::fill_points(50L, 3L)
+  expect_identical(p[1:20, ], lagrangereg:::fill_points(20L, 3L))
+  expect_true(all(p > 0 & p < 1))
+  expect_lt(max(abs(colMeans(p) - 0.5)), 0.05)
+})
+
 test_that("fits to counts of 1e6 and more end with a valid code", {
   for (m in c(1e6, 3e7)) {
     # Closely spaced support changes at the maximum
@@ -578,6 +655,19 @@ test_that("a run that cannot end above a known maximum stops", {
   expect_equal(run(known = f$ll - 0.1)$ll, f$ll, tolerance = 1e-12)
 })
 
+test_that("a separated solution does not replace a higher interior maximum", {
+  # Ordinary data with a total above 1000, where a combination of covariates separates few zeros
+  set.seed(900005)
+  n <- 500L
+  x <- rnorm(n)
+  w <- rnorm(n)
+  z <- rnorm(n)
+  y <- rbinom(n, 1, 1 - plogis(-1 + 0.6 * w + 0.3 * x)) * rnbinom(n, mu = exp(1 + 0.4 * x - 0.2 * w), size = exp(1 - 0.3 * z))
+  f <- lkdreg(y ~ x + w, ~ 1, ~ w + x, family = "NB1")
+  expect_identical(f$convergence, 0L)
+  expect_gt(f$logLik, -945.6011 - 1e-3)
+})
+
 test_that("LKD fits without a constant in both submodels reach their overdispersed maxima", {
   best <- c("111" = -98.53403, "136" = -84.60860)
   for (seed in names(best)) {
@@ -587,4 +677,25 @@ test_that("LKD fits without a constant in both submodels reach their overdispers
     y <- rnbinom(40, mu = exp(1 + 0.5 * x), size = 1.2)
     expect_gt(lkdreg(y ~ 0 + x, ~ 0 + z)$logLik, best[[seed]] - 1e-3)
   }
+})
+
+test_that("the LKD without a constant in a submodel reaches the overdispersed maximum of the truncated law", {
+  data <- function(seed) {
+    set.seed(seed)
+    d <- data.frame(x = rnorm(20), z = rnorm(20))
+    d$y <- rnbinom(20, mu = 4, size = 1)
+    d
+  }
+  # Log-likelihood from the density at the estimates
+  loglik <- function(fit, d, phi) {
+    sum(lagrangedist::dlkd(d$y, exp(d$x * coef(fit)[[1L]]), phi, plogis(coef(fit)[[3L]]), log = TRUE, truncate = TRUE))
+  }
+  d <- data(23)
+  fit <- suppressWarnings(lkdreg(y ~ 0 + x, ~ 0 + z, data = d))
+  expect_gt(as.numeric(logLik(fit)), -50.21)
+  expect_equal(loglik(fit, d, exp(d$z * coef(fit)[[2L]])), as.numeric(logLik(fit)), tolerance = 1e-8)
+  d <- data(40)
+  fit <- suppressWarnings(lkdreg(y ~ 0 + x, data = d))
+  expect_gt(as.numeric(logLik(fit)), -53.85)
+  expect_equal(loglik(fit, d, rep(exp(coef(fit)[[2L]]), 20)), as.numeric(logLik(fit)), tolerance = 1e-8)
 })

@@ -21,6 +21,14 @@
 #'   [lagrangereg-methods].
 #' @param n.threads Not used: the computations run in one thread. The argument is
 #'   accepted and ignored.
+#' @param nstart Number of further starting values (default `0L`); a whole number, at
+#'   least 0. The default search starts from the solutions of the submodels and from points
+#'   chosen for each model. With `nstart > 0` the same optimizer also runs from `nstart`
+#'   points spread around the best solution and around moment estimates, and the best fit
+#'   is kept, so that the log-likelihood is never lower than with `nstart = 0`. The points
+#'   are a fixed sequence: results are reproducible, `.Random.seed` is neither used nor
+#'   changed, and a larger `nstart` adds points to those of a smaller one. The time grows in
+#'   proportion to `nstart`.
 #' @param trace Logical; if `TRUE`, prints the iterations.
 #'
 #' @section Convergence codes:
@@ -75,12 +83,12 @@
 #'     reported is the log-likelihood at the bound, at or slightly below the
 #'     supremum.}
 #' }
-#' The codes describe the solution locally; global optimality is not certified. A
-#' warning is given for codes 1 and 3.
+#' The codes describe the solution locally; global optimality is not certified, and
+#' `nstart` extends the search. A warning is given for codes 1 and 3.
 #'
 #' @return A list of class `"lagrangereg.control"` with components `maxit`
 #'   (integer), `reltol`, `gradtol` (numeric), `vcov.type` (character),
-#'   `n.threads` (integer, at least 1) and `trace` (logical).
+#'   `n.threads` (integer, at least 1), `trace` (logical) and `nstart` (integer).
 #'
 #' @examples
 #' ctrl <- lagrangereg.control(maxit = 100, vcov.type = "expected")
@@ -98,12 +106,14 @@ lagrangereg.control <- function(maxit = 500L,
                                 gradtol = 1e-8,
                                 vcov.type = c("observed", "expected", "sandwich"),
                                 n.threads = 1L,
-                                trace = FALSE) {
+                                trace = FALSE,
+                                nstart = 0L) {
   vcov.type <- match.arg(vcov.type)
   check_number(maxit, "maxit", whole = TRUE)
   check_number(reltol, "reltol")
   check_number(gradtol, "gradtol")
   check_number(n.threads, "n.threads", whole = TRUE)
+  check_number(nstart, "nstart", whole = TRUE, zero = TRUE)
   if (!is.logical(trace) || length(trace) != 1L || is.na(trace)) {
     stop("`trace` must be TRUE or FALSE.", call. = FALSE)
   }
@@ -113,15 +123,17 @@ lagrangereg.control <- function(maxit = 500L,
     gradtol = as.double(gradtol),
     vcov.type = vcov.type,
     n.threads = as.integer(n.threads),
-    trace = trace
+    trace = trace,
+    nstart = as.integer(nstart)
   ), class = "lagrangereg.control")
 }
 
-# A finite positive number; whole numbers must fit an integer
-check_number <- function(x, name, whole = FALSE) {
-  ok <- is.numeric(x) && length(x) == 1L && is.finite(x) && x > 0
+# A finite positive number, or zero where `zero` allows it; whole numbers must fit an integer
+check_number <- function(x, name, whole = FALSE, zero = FALSE) {
+  ok <- is.numeric(x) && length(x) == 1L && is.finite(x) && (x > 0 || (zero && x == 0))
   if (whole) ok <- ok && x == round(x) && x <= .Machine$integer.max
   if (!ok) {
-    stop("`", name, "` must be one positive ", if (whole) "whole number" else "finite number", ".", call. = FALSE)
+    stop("`", name, "` must be ", if (zero) "0 or ", "one positive ", if (whole) "whole number" else "finite number", ".",
+         call. = FALSE)
   }
 }

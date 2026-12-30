@@ -39,11 +39,20 @@ inverse of the expected information, for \code{\link[=qpdreg]{qpdreg()}} only (a
 accepted and ignored.}
 
 \item{trace}{Logical; if \code{TRUE}, prints the iterations.}
+
+\item{nstart}{Number of further starting values (default \code{0L}); a whole number, at
+least 0. The default search starts from the solutions of the submodels and from points
+chosen for each model. With \code{nstart > 0} the same optimizer also runs from \code{nstart}
+points spread around the best solution and around moment estimates, and the best fit
+is kept, so that the log-likelihood is never lower than with \code{nstart = 0}. The points
+are a fixed sequence: results are reproducible, \code{.Random.seed} is neither used nor
+changed, and a larger \code{nstart} adds points to those of a smaller one. The time grows in
+proportion to \code{nstart}.}
 }
 \value{
 A list of class \code{"lagrangereg.control"} with components \code{maxit}
 (integer), \code{reltol}, \code{gradtol} (numeric), \code{vcov.type} (character),
-\code{n.threads} (integer, at least 1) and \code{trace} (logical).
+\code{n.threads} (integer, at least 1), \code{trace} (logical) and \code{nstart} (integer).
 }
 \description{
 Sets the convergence tolerances, the covariance matrix and the trace of
@@ -102,8 +111,8 @@ is held there while the other parameters are optimized; the value
 reported is the log-likelihood at the bound, at or slightly below the
 supremum.}
 }
-The codes describe the solution locally; global optimality is not certified. A
-warning is given for codes 1 and 3.
+The codes describe the solution locally; global optimality is not certified, and
+\code{nstart} extends the search. A warning is given for codes 1 and 3.
 }
 
 \examples{

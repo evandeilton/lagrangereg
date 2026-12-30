@@ -367,6 +367,76 @@ centering <- function(X, const_x) {
   list(center = unname(ifelse(move, colMeans(X), 0.0)), unit = unit)
 }
 
+# First k points of a fixed sequence that fills the unit cube of dimension d evenly (Roberts' R_d sequence): powers of the
+# root g > 1 of g^(d + 1) = g + 1 as rotations. The random number generator of the session is not used.
+fill_points <- function(k, d) {
+  g <- 2.0
+  for (i in 1:60) g <- (1.0 + g)^(1.0 / (d + 1.0))
+  (0.5 + outer(seq_len(k), g^-seq_len(d))) %% 1.0
+}
+
+# Best of a fit and of n further runs. The starts are a fixed sequence, the first ones of a longer search being those of
+# a shorter one, spread around the best point so far and around the point `base` in turn. unit: scale of each parameter;
+# tame(par): the parameters with predictors that are steps replaced by smoother ones.
+search_more <- function(fit, run, base, unit, tame, n) {
+  Z <- stats::qnorm(fill_points(n, length(unit)))
+  for (i in seq_len(n)) {
+    from <- if (i %% 2L == 1L) tame(as.vector(fit$par)) else base
+    move <- unit * Z[i, ] * c(0.3, 1.0, 3.0)[(i - 1L) %/% 2L %% 3L + 1L]
+    # An inadmissible start moves towards the center
+    for (h in 0:9) {
+      start <- from + 2^-h * move
+      ok <- run(start, maxit = -1L)
+      ok <- isTRUE(ok$valid) && is.finite(ok$ll)
+      if (ok) break
+    }
+    if (!ok) next
+    f <- run(start, known = verified(list(fit)))
+    if (!isTRUE(f$valid) || !is.finite(f$ll)) next
+    gain <- f$ll - fit$ll
+    if (gain > 1e-8 || (gain > -5e-9 && fit$convergence %in% c(1L, 3L) && f$convergence != 1L)) fit <- f
+  }
+  fit
+}
+
+# Scale of the coefficients of a design in a search: 1 for a change of 1 in the predictor over one standard deviation
+search_unit <- function(X) {
+  s <- apply(X, 2L, sd)
+  size <- apply(abs(X), 2L, max)
+  ifelse(is.finite(s) & s > 1e-8 * size, 1.0 / s, 1.0 / pmax(size, 1e-300))
+}
+
+# Directions of half-spaces of the covariates V that hold zeros and no positive count.
+# With an inflation probability of 1 there, each zero i gains about in proportion to its mean mu[i]: the sets with
+# the largest total means are found over directions that fill the sphere, and then over directions near the best ones.
+separating_directions <- function(y, V, mu, count = 8L) {
+  d <- ncol(V)
+  U <- sweep(sweep(V, 2L, colMeans(V)), 2L, apply(V, 2L, sd), "/")
+  zero <- which(y == 0L)
+  found <- list(dir = matrix(0.0, 0L, d), key = character(0), gain = numeric(0))
+  look <- function(N) {
+    N <- N / sqrt(rowSums(N^2))
+    P <- U %*% t(N)
+    top <- apply(P[y > 0L, , drop = FALSE], 2L, max)
+    on <- P[zero, , drop = FALSE] > rep(top + 1e-6, each = length(zero))
+    gain <- colSums(on * mu[zero])
+    key <- apply(on, 2L, function(v) paste(which(v), collapse = " "))
+    all <- list(dir = rbind(found$dir, N), key = c(found$key, key), gain = c(found$gain, gain))
+    keep <- order(-all$gain)
+    keep <- utils::head(keep[!duplicated(all$key[keep]) & all$gain[keep] > 0.0], count)
+    found <<- list(dir = all$dir[keep, , drop = FALSE], key = all$key[keep], gain = all$gain[keep])
+  }
+  N <- stats::qnorm(fill_points(100L * d, d))
+  look(N)
+  for (h in c(0.2, 0.05)) {
+    if (!length(found$gain)) break
+    near <- N[seq_len(20L * d), , drop = FALSE]
+    look(do.call(rbind, lapply(seq_along(found$gain), function(i) sweep(h * near, 2L, found$dir[i, ], "+"))))
+  }
+  # Back to the units of V
+  lapply(seq_along(found$gain), function(i) found$dir[i, ] / apply(V, 2L, sd))
+}
+
 # Starts of the zero-inflated truncated GPD, as (mean coefficients, log(phi), logit(pi)): a slope close to the
 # bound -300 of the mean predictor gives P(0) = 1 to the zeros that a covariate separates from the positive counts.
 separation_starts <- function(y, X, offset, const_x) {

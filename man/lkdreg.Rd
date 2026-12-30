@@ -333,11 +333,14 @@ for \eqn{m = 2}{m = 2}.
 
 \subsection{Limitations}{
 
-The search does not guarantee the global maximum. A higher local maximum is missed
-mostly in small samples in the truncated regime, with zero inflation and several
-covariates, with \code{t.cap}, and in NB1 models whose dispersion submodel has no constant.
-In such data the solution can also change with the order of the rows or with a shift of
-a covariate. A second fit with the covariates centered is a useful check.
+The search does not guarantee the global maximum. A higher local maximum can be missed
+mostly in small samples with zero inflation and covariates in \code{formula.zi}, where many
+solutions separate a group of zeros from the positive counts, in the truncated regime,
+with \code{t.cap}, and in LKD and NB1 models whose mean or dispersion submodel has no constant.
+In such data the solution can also change with the order of the rows or with a shift of a
+covariate.
+The argument \code{nstart} of \code{\link[=lagrangereg.control]{lagrangereg.control()}} adds starting values: a fit with, for
+example, \code{nstart = 50} that has the same log-likelihood is a useful check.
 
 In the truncated regime the log-likelihood has kinks where counts enter the support, as
 described above. The standard errors come from the smooth piece that holds the maximum.

@@ -131,7 +131,8 @@
 #'
 #' ## Limitations
 #' The global maximum is not guaranteed, mostly for QPD-II models with covariates in
-#' `formula.s` or with `link.r = "log"`. The QPD-II takes longer to fit than the other
+#' `formula.s` or with `link.r = "log"`; the argument `nstart` of [lagrangereg.control()]
+#' adds starting values. The QPD-II takes longer to fit than the other
 #' families, because the faces of the admissible region are also searched. Its solution is
 #' often on a face, along a flat direction or at a limit (codes 4, 6 and 7), where some or
 #' all standard errors are `NA`. The expected information, the quantile residuals and
@@ -743,6 +744,24 @@ qpdreg <- function(formula,
     found
   }
   found <- fit_mean(X, link.r)
+  if (control$nstart > 0L) {
+    # Coefficients with steep dispersion predictors replaced by smoother ones
+    tame <- function(par) {
+      k <- px + if (family %in% c("QBD2", "QPD2")) ps else 0L
+      if (link.s != "identity" && k > px) {
+        d <- px + seq_len(ps)
+        par[d] <- par[d] * min(1.0, 6.0 / max(abs(Z_s %*% par[d])))
+      }
+      if (length(par) > k && (link.r == "log" || family == "BetaBinomial")) par[k + 1L] <- max(-6.0, par[k + 1L])
+      par
+    }
+    size1 <- max(mean(size), 1.0)
+    unit <- c(0.5 * search_unit(X),
+              if (family %in% c("QBD2", "QPD2")) (if (link.s == "identity") 0.2 / size1 else 2.0) * search_unit(Z_s),
+              if (family %in% c("BetaBinomial", "QPD2")) if (family == "QPD2" && link.r == "identity") 0.3 else 2.0)
+    more <- search_more(found$fit, found$run, tame(as.vector(found$plain$par)), unit, tame, control$nstart)
+    if (more$ll > found$fit$ll) found$fit <- if (family == "QPD2") finish(more, found$run, X, Z_s, link.r) else more
+  }
   fit <- found$fit
 
   # Predictors in the search coordinates, where the log-likelihood is evaluated

@@ -213,11 +213,14 @@
 #' for \eqn{m = 2}{m = 2}.
 #'
 #' ## Limitations
-#' The search does not guarantee the global maximum. A higher local maximum is missed
-#' mostly in small samples in the truncated regime, with zero inflation and several
-#' covariates, with `t.cap`, and in NB1 models whose dispersion submodel has no constant.
-#' In such data the solution can also change with the order of the rows or with a shift of
-#' a covariate. A second fit with the covariates centered is a useful check.
+#' The search does not guarantee the global maximum. A higher local maximum can be missed
+#' mostly in small samples with zero inflation and covariates in `formula.zi`, where many
+#' solutions separate a group of zeros from the positive counts, in the truncated regime,
+#' with `t.cap`, and in LKD and NB1 models whose mean or dispersion submodel has no constant.
+#' In such data the solution can also change with the order of the rows or with a shift of a
+#' covariate.
+#' The argument `nstart` of [lagrangereg.control()] adds starting values: a fit with, for
+#' example, `nstart = 50` that has the same log-likelihood is a useful check.
 #'
 #' In the truncated regime the log-likelihood has kinks where counts enter the support, as
 #' described above. The standard errors come from the smooth piece that holds the maximum.
@@ -565,6 +568,39 @@ lkdreg <- function(formula,
     out
   }
 
+  # The same steps across a combination of several covariates. In large samples hardly any half-space holds zeros only
+  zi_steps <- if (has_zi && !is.null(const_v) && n <= 2000L && any(y == 0L) && any(y > 0L)) {
+    vary <- which(apply(V_zi, 2L, sd) > 1e-8)
+    if (length(vary) > 1L && length(vary) <= 6L) {
+      lapply(separating_directions(y, V_zi[, vary, drop = FALSE], mu0), function(dir) {
+        v <- as.vector(V_zi[, vary, drop = FALSE] %*% dir)
+        cut <- max(v[y > 0L])
+        beyond <- min(v[v > cut])
+        slope <- 40.0 / max(beyond - cut, 1e-3)
+        a <- -slope * (cut + beyond) / 2 * const_v
+        a[vary] <- a[vary] + slope * dir
+        a * min(1.0, 5e4 / max(abs(V_zi %*% a)))
+      })
+    }
+  }
+  # Dispersion predictors of the NB1 that leave overdispersion to one side of a cut point of a covariate, down to its
+  # one or two most extreme values
+  phi_steps <- if (family == "NB1" && !is.null(const_z)) {
+    sdz <- apply(Z_phi, 2L, sd)
+    vary <- which(sdz > 1e-8)
+    unlist(lapply(if (length(vary) <= 3L) vary, function(j) unlist(lapply(c(-1.0, 1.0), function(sgn) {
+      v <- sgn * Z_phi[, j]
+      ends <- sort(unique(v), decreasing = TRUE)
+      ends <- ends[c(TRUE, -diff(ends) > value_tie(v))]
+      ends <- if (length(ends) > 3L) (ends[1:2] + ends[2:3]) / 2 else numeric(0)
+      lapply(c(quantile(v, c(0.2, 0.5, 0.8), names = FALSE), ends), function(cut) {
+        slope <- 4.0 / max(max(v) - cut, 1e-3 * sdz[j])
+        d <- (log(max(0.1, phi_p - 1.0)) - 2.0 - slope * cut) * const_z
+        replace(d, j, d[j] + sgn * slope)
+      })
+    }), recursive = FALSE)), recursive = FALSE)
+  }
+
   engine <- function(m, limit = -Inf, tc = cap, low = -300.0) {
     Z <- if (m$z) Z_phi else one
     V <- if (m$v == 2L) V_zi else one
@@ -733,8 +769,7 @@ lkdreg <- function(formula,
   }
   # The full LKD needs phi (1 - beta) >= 1: when no combination of the covariates is positive in every row, only
   # beta = 0 is left, and the maximum is that of the GPD at the lower bound of eta.beta
-  gpd_as_lkd <- function(m) {
-    g <- solve_model(replace(m, "fam", "GPD"))
+  gpd_as_lkd <- function(m, g = solve_model(replace(m, "fam", "GPD"))) {
     w <- blocks(as.vector(g$par), replace(m, "fam", "GPD"))
     fit <- engine(m)(c(w$g, w$d, -30.0, w$a), maxit = 0L)
     at <- px + pphi
@@ -1016,10 +1051,197 @@ lkdreg <- function(formula,
     fit
   }
 
+  # Solution w of the submodel m2 as a point of the model m
+  lift <- function(w, m2, m) {
+    if (m2$fam == "Poisson" && m$fam != "Poisson") {
+      zero <- if (m$fam == "GPD") 0.0 else -30.0
+      w$d <- if (!m$z) zero else if (!is.null(const_z)) zero * const_z else if (m$fam == "GPD") rep(0.0, pphi) else {
+        -min(30.0, 300.0 / max(Z_phi %*% above_z)) * above_z
+      }
+    } else if (m$z && !m2$z) {
+      w$d <- w$d * const_z
+    }
+    if (m$v == 2L && m2$v == 1L) w$a <- w$a * const_v
+    if (m$fam == "LKD" && m2$fam == "GPD") w$b <- -30.0
+    if (m$fam == "LKD" && m2$fam == "NB1") {
+      w$b <- max(-30.0, w$d)
+      w$d <- log1p(exp(w$b))
+    }
+    w
+  }
+  # Submodels of m whose solutions are points of m
+  submodels_of <- function(m) {
+    up <- if (m$z) const_z else 1.0
+    full <- if (m$regime == "full" || !is.null(t.cap)) NULL else "full"
+    out <- list(
+      if (m$z && !is.null(const_z)) replace(m, "z", FALSE),
+      if (m$v == 2L && !is.null(const_v)) replace(m, "v", 1L),
+      if (m$fam %in% c("GPD", "LKD") && !is.null(full)) replace(m, "regime", full),
+      if (m$fam == "GPD" || (m$fam == "NB1" && (!is.null(up) || !is.null(above_z)))) replace(m, "fam", "Poisson"),
+      if (m$fam == "LKD") replace(m, "fam", "GPD"),
+      if (m$fam == "LKD" && !m$z) replace(m, "fam", "NB1")
+    )
+    lapply(Filter(Negate(is.null), out), function(s) {
+      if (s$fam %in% c("Poisson", "NB1")) s$regime <- if (is.null(t.cap)) "auto" else regime
+      if (s$fam == "Poisson") s$z <- FALSE
+      s
+    })
+  }
+  # The solution of solve_model() or a better one. The starts here are steps of the inflation probability across a
+  # combination of covariates and steps of the dispersion of the NB1. They follow the complete search of solve_model(),
+  # which does not depend on them, also through its submodels.
+  extended <- list()
+  extend_model <- function(m) {
+    key <- paste(unlist(m), collapse = "/")
+    if (is.null(extended[[key]])) extended[[key]] <<- compute_extended(m)
+    extended[[key]]
+  }
+  compute_extended <- function(m) {
+    fit <- solve_model(m)
+    steps_zi <- m$v == 2L && length(zi_steps) > 0L
+    steps_phi <- m$fam == "NB1" && m$z && length(phi_steps) > 0L
+    # Further starts of the truncated LKD at phi = 1 where the mean or the dispersion has no constant
+    shapes <- m$fam == "LKD" && m$regime != "full" && (is.null(const_x) || (m$z && is.null(const_z)))
+    # 0 is the supremum of the log-likelihood of counts
+    if (!steps_zi && !steps_phi && !shapes || fit$ll > -1e-9) return(fit)
+    # The truncated LKD is expensive: its submodels leave the further starts to the other families
+    if (m$fam == "LKD" && m$regime != "full" && !identical(m, model)) return(fit)
+    if (isTRUE(fit$gpd)) {
+      g <- extend_model(replace(m, "fam", "GPD"))
+      return(if (g$ll > fit$ll + 1e-8) gpd_as_lkd(m, g) else fit)
+    }
+    run <- engine(m)
+    vec <- function(w) unlist(interior(w, m), use.names = FALSE)
+    fits <- list()
+    # Runs with few iterations, enough to see whether they can lead to a better point
+    try_starts <- function(starts, maxit) {
+      for (s in starts) {
+        f <- run(s, maxit = min(maxit, control$maxit), known = verified(c(list(fit), fits)))
+        if (isTRUE(f$valid) && is.finite(f$ll) && f$ll > fit$ll - 2.0) fits <<- c(fits, list(f))
+      }
+    }
+    # The best of these runs. The first unfinished one close to the fit is followed to its maximum
+    take_best <- function() {
+      gained <- followed <- FALSE
+      for (f in fits[order(-vapply(fits, `[[`, 0, "ll"))]) {
+        if (f$convergence == 1L && !followed && f$ll > fit$ll - 0.3) {
+          followed <- TRUE
+          f <- run(as.vector(f$par), warm = TRUE, known = verified(list(fit)))
+        }
+        if (!isTRUE(f$valid) || !is.finite(f$ll) || f$ll <= fit$ll + 1e-8) next
+        # An end without a verified maximum does not replace one for a negligible gain
+        if (f$convergence %in% c(1L, 3L) && !fit$convergence %in% c(1L, 3L) && f$ll < fit$ll + 1e-6) next
+        fit <<- f
+        gained <- TRUE
+      }
+      gained
+    }
+    # The starts among `ws` with the k largest distinct log-likelihoods
+    best_of <- function(ws, k) {
+      ws <- lapply(ws, vec)
+      ll <- vapply(ws, function(p) {
+        f <- run(p, maxit = -1L)
+        if (isTRUE(f$valid) && is.finite(f$ll)) f$ll else -Inf
+      }, 0)
+      best <- order(-ll)
+      # A start further below the fit hardly ever leads above it
+      best <- best[ll[best] > fit$ll - 5.0 & !duplicated(round(ll[best], 6L))]
+      ws[utils::head(best, k)]
+    }
+    # Better solutions of the submodels than those that solve_model() starts from
+    for (m2 in submodels_of(m)) {
+      e <- extend_model(m2)
+      if (e$ll <= solve_model(m2)$ll + 1e-8) next
+      w <- lift(blocks(as.vector(e$par), m2), m2, m)
+      p <- unlist(inside_support(w, m), use.names = FALSE)
+      at <- run(p, maxit = 0L)
+      try_starts(c(list(p), if (m$fam == "LKD" && m2$fam == "GPD") {
+        lapply(c(-2.5, 0.2), function(b) vec(replace(w, "b", b)))
+      }), 25L)
+      # The solution of the submodel itself, where a run from it ends lower
+      if (isTRUE(at$valid) && at$ll > max(fit$ll, vapply(fits, `[[`, 0, "ll")) + 1e-9) {
+        fits <- c(fits, list(at_nested(at, fits)))
+      }
+    }
+    if (steps_zi) {
+      from <- lapply(0:1, function(v) blocks(as.vector(solve_model(replace(m, "v", v))$par), replace(m, "v", v)))
+      try_starts(best_of(unlist(lapply(zi_steps, function(a) {
+        lapply(from, function(w) replace(w, "a", list(a)))
+      }), recursive = FALSE), 3L), 6L)
+    }
+    if (steps_phi) {
+      m2 <- list(fam = "Poisson", z = FALSE, v = m$v, regime = m$regime)
+      w <- blocks(as.vector(solve_model(m2)$par), m2)
+      try_starts(best_of(lapply(phi_steps, function(d) replace(w, "d", list(d))), 3L), 6L)
+    }
+    if (shapes) {
+      # phi = 1 in every row at the mean of the Poisson. The counts enter the support as beta -> 1: the start is the
+      # first local maximum over eta.beta
+      m2 <- list(fam = "Poisson", z = FALSE, v = m$v, regime = if (is.null(t.cap)) "auto" else regime)
+      w <- blocks(as.vector(solve_model(m2)$par), m2)
+      top <- list(ll = -Inf)
+      for (b in 0:29) {
+        p <- c(w$g, rep(0.0, if (m$z) pphi else 1L), b, w$a)
+        f <- run(p, maxit = -1L)
+        if (!isTRUE(f$valid) || !is.finite(f$ll)) next
+        if (f$ll < top$ll) break
+        top <- list(ll = f$ll, par = p)
+      }
+      if (!is.null(top$par)) try_starts(list(top$par), 40L)
+    }
+    if (steps_zi && m$fam == family) {
+      # Where the inflation probability is a step, its boundary has no score and does not turn towards a better one:
+      # the search goes on from smoother steps with the same boundary
+      smooth <- function(f) {
+        at <- length(f$par) - pv + seq_len(pv)
+        eta <- abs(as.vector(V_zi %*% f$par[at]))
+        if (max(eta) < 30.0) return(list())
+        s <- 4.0 / pmax(quantile(eta, c(0.1, 0.3), names = FALSE), 1e-3)
+        lapply(s, function(s) replace(as.vector(f$par), at, s * f$par[at]))
+      }
+      for (k in 1:3) {
+        all <- c(list(fit), fits)
+        ll <- vapply(all, `[[`, 0, "ll")
+        use <- order(-ll)
+        use <- utils::head(use[!duplicated(round(ll[use], 2L))], if (k == 1L) 3L else 1L)
+        starts <- unlist(lapply(all[use], smooth), recursive = FALSE)
+        # The other steps, at the count coefficients of the best fit
+        w <- blocks(as.vector(all[[use[1L]]]$par), m)
+        starts <- c(starts, best_of(lapply(zi_steps, function(a) replace(w, "a", list(a))), 2L))
+        take_best()
+        fits <- list()
+        try_starts(starts, 40L)
+        if (!take_best()) break
+      }
+    } else {
+      take_best()
+    }
+    fit
+  }
+
   # Only the column 1 is the constant submodel: any other single column has its own predictor
-  fit <- solve_model(list(fam = family, z = family != "Poisson" && !(pphi == 1L && all(Z_phi == 1.0)),
-                          v = if (!has_zi) 0L else if (pv == 1L && all(V_zi == 1.0)) 1L else 2L,
-                          regime = regime))
+  model <- list(fam = family, z = family != "Poisson" && !(pphi == 1L && all(Z_phi == 1.0)),
+                v = if (!has_zi) 0L else if (pv == 1L && all(V_zi == 1.0)) 1L else 2L,
+                regime = regime)
+  fit <- extend_model(model)
+  if (control$nstart > 0L) {
+    at_const <- function(Z, e) if (is.null(k <- constant_coef(Z))) rep(0.0, ncol(Z)) else e * k
+    # A Poisson mean with the moment dispersion, a moderate shape and the excess of zeros
+    eta0 <- if (family == "NB1") log(max(0.1, phi_p - 1.0)) else log(phi_p)
+    base <- c(gamma0, if (family != "Poisson") at_const(Z_phi, eta0),
+              if (family == "LKD") 0.0, if (has_zi) at_const(V_zi, qlogis(pi0)))
+    unit <- c(0.5 * search_unit(X), if (family != "Poisson") 2.0 * search_unit(Z_phi), if (family == "LKD") 3.0,
+              if (has_zi) 2.0 * search_unit(V_zi))
+    tame <- function(par) {
+      b <- blocks(par, model)
+      soft <- function(Z, d, top) d * min(1.0, top / max(abs(Z %*% d)))
+      if (length(b$d)) b$d <- soft(if (model$z) Z_phi else one, b$d, 10.0)
+      if (length(b$b)) b$b <- max(-6.0, min(b$b, 12.0))
+      if (has_zi) b$a <- soft(V_zi, b$a, 10.0)
+      unlist(b, use.names = FALSE)
+    }
+    fit <- search_more(fit, engine(model), base, unit, tame, control$nstart)
+  }
   if (!moved && !is.null(origin)) {
     fit$par <- fit$reported
     X <- D
