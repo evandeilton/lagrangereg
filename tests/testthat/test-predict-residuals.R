@@ -140,9 +140,10 @@ test_that("print() shows every estimated parameter", {
 test_that("wormplot() and residuals() leave the random number stream as it was", {
   f <- cases$NB1$fit
   kind <- RNGkind()
-  on.exit(quiet(RNGkind(kind[1L], kind[2L], kind[3L])))
-  for (k in list(kind, c("Wichmann-Hill", "Ahrens-Dieter", "Rounding"))) {
+  on.exit(quiet(do.call(RNGkind, as.list(kind))))
+  for (k in list(kind[1:3], c("Wichmann-Hill", "Ahrens-Dieter", "Rounding"))) {
     quiet(RNGkind(k[1L], k[2L], k[3L]))
+    set <- RNGkind()
     set.seed(8)
     state <- .Random.seed
     w <- wormplot(f, plot = FALSE)
@@ -164,7 +165,7 @@ test_that("wormplot() and residuals() leave the random number stream as it was",
     rm(".Random.seed", envir = globalenv())
     expect_identical(wormplot(f, plot = FALSE), w)
     expect_false(exists(".Random.seed", envir = globalenv(), inherits = FALSE))
-    expect_identical(RNGkind(), k)
+    expect_identical(RNGkind(), set)
   }
 })
 
