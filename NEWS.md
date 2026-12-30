@@ -57,6 +57,8 @@
   bootstrap that draws the responses from the null fit. Its asymptotic level is
   proved for constant submodels, `phi > 1` and `regime = "full"`; the result says
   which of these conditions a pair of fits does not meet.
+* `lrtest()` notes that the p-value of `r = 0` in the QPD-II is approximate with
+  `link.s = "softmin"` or `"poly"`, where the information can be nearly singular.
 * `predict()` and `scoring.rules()` accept new data, with offsets, factor levels
   and number of trials handled as in the fit. The `na.action` of `predict()` applies to
   rows of new data with a missing covariate, the `NaN` of a transformation or a missing

@@ -486,6 +486,11 @@ residuals.lagrangereg <- function(object, type = c("quantile", "pearson", "respo
 #' the coefficients of \eqn{s}{s} can change every \eqn{s_i}{s_i} by the same
 #' amount: with `link.s = "identity"` and a constant in `formula.s`, and with the
 #' other links when the factor that multiplies the predictor is constant.
+#' With `link.s = "softmin"` or `"poly"` this factor is
+#' \eqn{m_\tau(p_i)/n_i}{m_tau(p_i)/n_i}, and where it varies little between the rows the
+#' information is nearly singular. The p-value is then approximate, and the test can
+#' reject less often than its level; `note` says so for every test of
+#' \eqn{r = 0}{r = 0} with these two links.
 #' Where the table gives a boundary at \eqn{\phi = 1}{phi = 1} or
 #' \eqn{s = 0}{s = 0}, a dispersion submodel with covariates is unknown.
 #'
@@ -564,8 +569,8 @@ residuals.lagrangereg <- function(object, type = c("quantile", "pearson", "respo
 #'   `null.family`, `alt.family`, `logLik.null`, `logLik.alt`, `statistic`,
 #'   `df`, `p.value` (`NA` when no reference distribution applies),
 #'   `null.distribution` (the reference distribution used) and `note` (the null
-#'   value on the boundary or the reason for `NA`; empty in regular cases). Its
-#'   print method returns the object invisibly.
+#'   value on the boundary, the reason for `NA` or for an approximate p-value; empty
+#'   in the other cases). Its print method returns the object invisibly.
 #'
 #'   With `reference = "bootstrap"`, `p.value` is the bootstrap p-value, `note` names the
 #'   conditions of the asymptotic theory that are not met (empty when all are), and there

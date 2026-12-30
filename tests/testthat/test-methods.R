@@ -300,6 +300,32 @@ test_that("lrtest() uses the reference distribution of each pair", {
   expect_true(is.na(lrtest(bfit("QBD2", link.s = "identity"), bfit("QPD2", link.s = "identity"))$p.value))
 })
 
+test_that("the note of lrtest() says when the p-value of r = 0 is approximate", {
+  set.seed(77001)
+  x <- rnorm(100)
+  p <- plogis(-0.3 + 0.8 * x)
+  d <- data.frame(x, k = rbinom(100, 10, rbeta(100, 8 * p, 8 * (1 - p))))
+  fit <- function(family, ...) quiet(qpdreg(cbind(k, 10 - k) ~ x, data = d, family = family, ...))
+  for (link in c("softmin", "poly")) {
+    m0 <- fit("QBD2", link.s = link)
+    # An interior null fit, so that the reference depends on the pair only
+    m0$convergence <- 0L
+    t <- lrtest(m0, fit("QPD2", link.s = link))
+    expect_equal(t$p.value, pchisq(t$statistic, 1, lower.tail = FALSE))
+    expect_match(t$note, "nearly singular at r = 0")
+    expect_output(print(t), "Note: .*p-value is approximate")
+    t <- lrtest(m0, fit("QPD2", link.s = link, link.r = "log"))
+    expect_match(t$note, "r = 0 is on the boundary.*p-value is approximate")
+  }
+  # With the log link and a constant s the information is singular; tests without r have no note
+  m0 <- fit("QBD2", link.s = "log")
+  m0$convergence <- 0L
+  t <- lrtest(m0, fit("QPD2", link.s = "log"))
+  expect_true(is.na(t$p.value))
+  expect_match(t$note, "is singular at r = 0")
+  expect_equal(lrtest(fit("Binomial"), fit("QBD2"))$note, "")
+})
+
 test_that("scoring rules are computed on new data", {
   set.seed(10)
   d <- data.frame(x = rnorm(200), n = sample(4:9, 200, TRUE))

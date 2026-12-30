@@ -116,7 +116,15 @@ lrt_reference <- function(m0, m1, df) {
   }
   r_zero <- function() {
     if (singular_at_r0(m0, m1)) return(unknown("the information of (s, r) is singular at r = 0"))
-    if (m1$link.r == "log") boundary("r = 0 is on the boundary of the parameter space") else regular
+    # Under these links only the variation of m_tau(p) / n separates the scores of s and r
+    weak <- if (m1$link.s %in% c("softmin", "poly")) {
+      "the information of (s, r) can be nearly singular at r = 0 with this link of s, so the p-value is approximate"
+    }
+    if (m1$link.r == "log") {
+      boundary(paste(c("r = 0 is on the boundary of the parameter space", weak), collapse = "; "))
+    } else {
+      list(kind = "regular", note = c(weak, "")[1L])
+    }
   }
   fold <- unknown("beta = 0 is a fold of the LKD, where the score of beta is zero")
 
@@ -156,7 +164,7 @@ lrt_reference <- function(m0, m1, df) {
   kind <- vapply(steps, `[[`, "", "kind")
   note <- vapply(steps, `[[`, "", "note")
   if (any(kind == "unknown")) return(steps[[which(kind == "unknown")[1L]]])
-  if (!any(kind == "boundary")) return(regular)
+  if (!any(kind == "boundary")) return(list(kind = "regular", note = paste(note[nzchar(note)], collapse = "; ")))
   note <- paste(note[kind == "boundary"], collapse = "; ")
   if (df > 1L) return(unknown(paste0(note, ", and other parameters are tested at the same time")))
   boundary(note)
