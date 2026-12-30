@@ -487,10 +487,10 @@ residuals.lagrangereg <- function(object, type = c("quantile", "pearson", "respo
 #' amount: with `link.s = "identity"` and a constant in `formula.s`, and with the
 #' other links when the factor that multiplies the predictor is constant.
 #' With `link.s = "softmin"` or `"poly"` this factor is
-#' \eqn{m_\tau(p_i)/n_i}{m_tau(p_i)/n_i}, and where it varies little between the rows the
-#' information is nearly singular. The p-value is then approximate, and the test can
-#' reject less often than its level; `note` says so for every test of
-#' \eqn{r = 0}{r = 0} with these two links.
+#' \eqn{m_\tau(p_i)/n_i}{m_tau(p_i)/n_i} for a constant \eqn{s}{s} predictor, and where it
+#' varies little between the rows the information is nearly singular. The p-value is then
+#' approximate, and the test can reject less often than its level; `note` says so whenever a
+#' p-value is given for a test of \eqn{r = 0}{r = 0} with these two links.
 #' Where the table gives a boundary at \eqn{\phi = 1}{phi = 1} or
 #' \eqn{s = 0}{s = 0}, a dispersion submodel with covariates is unknown.
 #'

@@ -116,8 +116,9 @@ lrt_reference <- function(m0, m1, df) {
   }
   r_zero <- function() {
     if (singular_at_r0(m0, m1)) return(unknown("the information of (s, r) is singular at r = 0"))
-    # Under these links only the variation of m_tau(p) / n separates the scores of s and r
-    weak <- if (m1$link.s %in% c("softmin", "poly")) {
+    # With a constant s only the variation of m_tau(p) / n separates the scores of s and r under
+    # these links. A boundary tested with other parameters has no p-value to comment on
+    weak <- if (m1$link.s %in% c("softmin", "poly") && (df == 1L || m1$link.r != "log")) {
       "the information of (s, r) can be nearly singular at r = 0 with this link of s, so the p-value is approximate"
     }
     if (m1$link.r == "log") {

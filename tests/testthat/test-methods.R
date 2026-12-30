@@ -316,6 +316,11 @@ test_that("the note of lrtest() says when the p-value of r = 0 is approximate", 
     expect_output(print(t), "Note: .*p-value is approximate")
     t <- lrtest(m0, fit("QPD2", link.s = link, link.r = "log"))
     expect_match(t$note, "r = 0 is on the boundary.*p-value is approximate")
+    # With other parameters at the same time there is no p-value, and the note does not mention one
+    t <- lrtest(fit("Binomial"), fit("QPD2", link.s = link, link.r = "log"))
+    expect_true(is.na(t$p.value))
+    expect_match(t$note, "other parameters are tested")
+    expect_no_match(t$note, "approximate")
   }
   # With the log link and a constant s the information is singular; tests without r have no note
   m0 <- fit("QBD2", link.s = "log")
