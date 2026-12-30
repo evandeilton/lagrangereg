@@ -116,3 +116,34 @@ test_that("print() shows every estimated parameter", {
   expect_false(v$visible)
   expect_identical(v$value, f)
 })
+
+test_that("wormplot() and residuals() leave the random number stream as it was", {
+  f <- cases$NB1$fit
+  kind <- RNGkind()
+  on.exit(quiet(RNGkind(kind[1L], kind[2L], kind[3L])))
+  for (k in list(kind, c("Wichmann-Hill", "Ahrens-Dieter", "Rounding"))) {
+    quiet(RNGkind(k[1L], k[2L], k[3L]))
+    set.seed(8)
+    state <- .Random.seed
+    w <- wormplot(f, plot = FALSE)
+    expect_identical(.Random.seed, state)
+    r <- residuals(f, seed = 123)
+    expect_identical(.Random.seed, state)
+    expect_error(quiet(residuals(f, seed = "a")))
+    expect_error(quiet(wormplot(f, plot = NULL, seed = NA)))
+    expect_identical(.Random.seed, state)
+    # The draws are those that follow set.seed()
+    set.seed(123)
+    expect_identical(residuals(f), r)
+    expect_equal(w$deviation, sort(r) - qnorm(ppoints(n)))
+    # Without a seed the stream of the session goes on
+    set.seed(123)
+    expect_identical(wormplot(f, seed = NULL, plot = FALSE), w)
+    expect_false(identical(wormplot(f, seed = NULL, plot = FALSE), w))
+    # A generator without a state has none afterwards, and keeps its kind
+    rm(".Random.seed", envir = globalenv())
+    expect_identical(wormplot(f, plot = FALSE), w)
+    expect_false(exists(".Random.seed", envir = globalenv(), inherits = FALSE))
+    expect_identical(RNGkind(), k)
+  }
+})

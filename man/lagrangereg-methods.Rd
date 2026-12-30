@@ -81,9 +81,10 @@ fitted with the argument \code{offset}.}
 row, for \code{\link[=qpdreg]{qpdreg()}} models. By default it is taken from the response of the
 model formula, when all of its variables are in \code{newdata}.}
 
-\item{seed}{Optional seed, passed to \code{\link[=set.seed]{set.seed()}}, for randomized quantile
-residuals. A seed changes the state of the random number generator of the
-session.}
+\item{seed}{Seed of the randomized quantile residuals: \code{NULL} (default)
+continues the random number stream of the session; a value is passed to
+\code{\link[=set.seed]{set.seed()}}, and \code{.Random.seed} is restored at the end. For the normal kind
+\code{"Box-Muller"} of \code{\link[=RNGkind]{RNGkind()}}, a second value of a pair not yet used is lost.}
 }
 \value{
 \code{coef()}, \code{fitted()}, \code{predict()} and \code{residuals()} return numeric

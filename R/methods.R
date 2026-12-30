@@ -20,9 +20,10 @@
 #' @param size Number of trials of the rows of `newdata`, one value or one per
 #'   row, for [qpdreg()] models. By default it is taken from the response of the
 #'   model formula, when all of its variables are in `newdata`.
-#' @param seed Optional seed, passed to [set.seed()], for randomized quantile
-#'   residuals. A seed changes the state of the random number generator of the
-#'   session.
+#' @param seed Seed of the randomized quantile residuals: `NULL` (default)
+#'   continues the random number stream of the session; a value is passed to
+#'   [set.seed()], and `.Random.seed` is restored at the end. For the normal kind
+#'   `"Box-Muller"` of [RNGkind()], a second value of a pair not yet used is lost.
 #' @param ... Further arguments; passed to [stats::printCoefmat()] by the print
 #'   method of the summary. The other methods accept the standard arguments of
 #'   the methods for `lm` and `glm` objects, such as `complete` or, for new data
@@ -419,7 +420,18 @@ residuals.lagrangereg <- function(object, type = c("quantile", "pearson", "respo
   }
 
   # Randomized quantile residuals of Dunn and Smyth (1996)
-  if (!is.null(seed)) set.seed(seed)
+  if (!is.null(seed)) {
+    # The generator of the session is left as it was, also when it had no state yet
+    old <- get0(".Random.seed", envir = .GlobalEnv, inherits = FALSE)
+    on.exit({
+      if (!is.null(old)) {
+        assign(".Random.seed", old, envir = .GlobalEnv)
+      } else if (exists(".Random.seed", envir = .GlobalEnv, inherits = FALSE)) {
+        rm(".Random.seed", envir = .GlobalEnv)
+      }
+    })
+    set.seed(seed)
+  }
   y <- object$y
   if (object$model.type == "bounded") {
     k <- small_tail(object)
@@ -1035,9 +1047,9 @@ complete_scores <- function(ok, names, score) {
 #' residuals.
 #'
 #' @param object Fitted model of class `"lagrangereg"`.
-#' @param seed Seed of the randomization (default 123), passed to [set.seed()]. The
-#'   random number stream of the session then continues from this seed. `NULL` uses the
-#'   current state of the generator, as is preferable inside a simulation.
+#' @param seed Seed of the randomization (default 123), passed to [set.seed()]; the
+#'   state of the generator is restored at the end. `NULL` continues the random number
+#'   stream of the session.
 #' @param plot Logical; if `TRUE` (default), draws the plot.
 #' @param ... Graphical parameters passed to [graphics::plot()]; `xlab`, `ylab`
 #'   and `main` are set by the function and cannot be given.
