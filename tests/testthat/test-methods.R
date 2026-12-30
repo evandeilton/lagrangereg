@@ -322,6 +322,19 @@ test_that("the note of lrtest() says when the p-value of r = 0 is approximate", 
     expect_match(t$note, "other parameters are tested")
     expect_no_match(t$note, "approximate")
   }
+  # The same with the log link and a covariate of s
+  d$z <- rep(seq(-1, 1, 0.5), 20)
+  logged <- function(...) quiet(qpdreg(cbind(k, 10 - k) ~ x, ~ z, data = d, link.s = "log", ...))
+  m0 <- logged(family = "QBD2")
+  m0$convergence <- 0L
+  t <- lrtest(m0, logged(family = "QPD2"))
+  expect_equal(t$p.value, pchisq(t$statistic, 1, lower.tail = FALSE))
+  expect_match(t$note, "nearly singular at r = 0.*p-value is approximate")
+  t <- lrtest(m0, logged(family = "QPD2", link.r = "log"))
+  expect_match(t$note, "r = 0 is on the boundary.*p-value is approximate")
+  t <- lrtest(fit("Binomial"), logged(family = "QPD2", link.r = "log"))
+  expect_true(is.na(t$p.value))
+  expect_no_match(t$note, "approximate")
   # With the log link and a constant s the information is singular; tests without r have no note
   m0 <- fit("QBD2", link.s = "log")
   m0$convergence <- 0L

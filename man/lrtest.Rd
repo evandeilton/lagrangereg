@@ -95,10 +95,13 @@ the coefficients of \eqn{s}{s} can change every \eqn{s_i}{s_i} by the same
 amount: with \code{link.s = "identity"} and a constant in \code{formula.s}, and with the
 other links when the factor that multiplies the predictor is constant.
 With \code{link.s = "softmin"} or \code{"poly"} this factor is
-\eqn{m_\tau(p_i)/n_i}{m_tau(p_i)/n_i} for a constant \eqn{s}{s} predictor, and where it
-varies little between the rows the information is nearly singular. The p-value is then
-approximate, and the test can reject less often than its level; \code{note} says so whenever a
-p-value is given for a test of \eqn{r = 0}{r = 0} with these two links.
+\eqn{m_\tau(p_i)/n_i}{m_tau(p_i)/n_i} for a constant \eqn{s}{s} predictor. With
+\code{link.s = "log"} it is \eqn{s_i}{s_i}, which varies little when the covariates of
+\code{formula.s} have small effects; without them, or with a single factor, the information is
+singular. Where the factor varies little between the rows the information is nearly
+singular. The p-value is then approximate: the test can reject less often than its level,
+and with \code{link.s = "log"} more often, mostly if \code{link.r = "log"} too. \code{note} says so
+whenever a p-value is given for a test of \eqn{r = 0}{r = 0} with these three links.
 Where the table gives a boundary at \eqn{\phi = 1}{phi = 1} or
 \eqn{s = 0}{s = 0}, a dispersion submodel with covariates is unknown.
 

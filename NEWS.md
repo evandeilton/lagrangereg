@@ -8,6 +8,8 @@
   generator.
 * Pearson residuals of QBD2 and QPD2 fits use a finite recursion for the variance and are
   fast for any number of trials.
+* `lrtest()` states that the test of `r = 0` is approximate for `link.s = "log"` with
+  covariates in `formula.s`.
 
 # lagrangereg 0.1.1
 
