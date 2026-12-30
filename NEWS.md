@@ -1,3 +1,14 @@
+# lagrangereg (development version)
+
+* `predict()` needs in `newdata` only the variables of the submodels that `type` uses,
+  and `na.action` considers only those. The mean of an NB1 fit without `t.cap` is no
+  longer `NA` for a very large dispersion.
+* `print()` shows `r` for QPD2 and beta-binomial fits.
+* `wormplot()` and `residuals()` with a `seed` restore the state of the random number
+  generator.
+* Pearson residuals of QBD2 and QPD2 fits use a finite recursion for the variance and are
+  fast for any number of trials.
+
 # lagrangereg 0.1.1
 
 * `lkdreg()`: Lagrangian Katz, generalized Poisson, NB1 and Poisson regression,
