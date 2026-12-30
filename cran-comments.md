@@ -5,9 +5,10 @@
 
 ## R CMD check results
 
-0 errors | 0 warnings | 0 notes
+0 errors | 0 warnings | 1 note
+
+- New submission.
 
 ## Comments
 
-- This is a new submission.
 - The package imports and links to 'lagrangedist', by the same author, which must be on CRAN first.

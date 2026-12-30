@@ -339,14 +339,16 @@ covariates, with \code{t.cap}, and in NB1 models whose dispersion submodel has n
 In such data the solution can also change with the order of the rows or with a shift of
 a covariate. A second fit with the covariates centered is a useful check.
 
-In the truncated regime the log-likelihood has a kink wherever a count enters the
-support. The standard errors come from the smooth piece that holds the maximum. When
-many observations are truncated, the log-likelihood over a distance of one standard
-error can fall faster than this curvature says, mostly for \code{eta.beta}, and the
-intervals from \code{\link[stats:confint]{stats::confint()}} are then approximate.
+In the truncated regime the log-likelihood has kinks where counts enter the support, as
+described above. The standard errors come from the smooth piece that holds the maximum.
+When many observations are truncated, the log-likelihood of an LKD fit can fall much
+faster over a distance of one standard error than this curvature says, mostly for
+\code{eta.beta}, and the interval from \code{\link[stats:confint]{stats::confint()}} can then be much too wide on that
+side.
 
-The time grows with the size of the counts, and is longer when the dispersion submodel
-has no constant. Counts near 1e9 are not practical.
+The time of an LKD fit grows with the size of the counts, and is longer when the
+dispersion submodel has no constant. LKD fits to counts of about 1e6 or more can take a
+long time or end without convergence.
 }
 
 \subsection{Data}{

@@ -77,21 +77,24 @@ lrtest(fits$GPD, fits$LKD)
 
 This section shows what the parameters mean when the variance is below the mean. Below a
 bound of the dispersion the distribution is truncated to a finite support and
-renormalized. The parameter `mu` is then not exactly the mean, nor `phi * mu` the variance,
-and `fitted()` returns the mean of the fitted distribution.
+renormalized. The parameter `mu` is then not the mean, nor `phi * mu` the variance, and
+`fitted()` returns the mean of the fitted distribution. The difference is often small. It is
+visible in these data, where the truncation removes more probability.
 
 ```{r}
 set.seed(11)
-y <- lagrangedist::rlkd(200, 3, 0.5, 0, truncate = TRUE)
+y <- lagrangedist::rlkd(200, 1.5, 0.3, 0, truncate = TRUE)
 under <- lkdreg(y ~ 1, family = "GPD")
 c(mean = mean(y), variance = var(y), fitted = fitted(under)[[1]],
   mu = predict(under, type = "mu")[[1]], phi = under$phi[[1]])
 under$truncated[[1]]
 ```
 
-Each count that enters the support as the parameters change makes a kink in the
-log-likelihood. A maximum at a kink has code 5 and no standard errors. At a maximum
-between kinks the standard errors use the curvature of the smooth piece that holds it.
+Counts enter the support as the parameters change, and the log-likelihood can have a kink
+there: at the count 2 for the generalized Poisson, and at every count from 2 on for the
+Lagrangian Katz with `beta > 0`. A maximum at a kink has code 5 and no standard errors. At a
+maximum between kinks the standard errors use the curvature of the smooth piece that holds
+it.
 
 ## Bounded counts
 
@@ -114,7 +117,7 @@ binomial and can have covariates in `formula.s`.
 ```{r, eval = has_aod}
 lrtest(litters$Binomial, litters$QBD2)
 new <- data.frame(group = factor(levels(rabbits$group), levels(rabbits$group)))
-predict(litters$QBD2, newdata = new, type = "prob")
+setNames(predict(litters$QBD2, newdata = new, type = "prob"), levels(rabbits$group))
 ```
 
 The quasi-Polya type II adds one more parameter, `r`. With the default link of `s` the
@@ -144,8 +147,8 @@ where it is the generalized Poisson fit. A code describes the solution locally. 
 uses several starting values, but the log-likelihood can have more than one local maximum,
 mostly in small samples, and the global one is not guaranteed.
 
-Randomized quantile residuals are standard normal under the true model. The worm plot
-shows their deviation from the normal quantiles, and proper scoring rules compare models
+Randomized quantile residuals are approximately standard normal when the model is correct.
+The worm plot shows their deviation from the normal quantiles, and proper scoring rules compare models
 by their predictive distributions, with lower values for better ones.
 
 ```{r, fig.width = 6, fig.height = 4, fig.alt = "Worm plot of the generalized Poisson fit"}
