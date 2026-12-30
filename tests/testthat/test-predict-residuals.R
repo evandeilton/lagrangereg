@@ -100,6 +100,24 @@ test_that("the mean of an NB1 at its Poisson limit depends on the dispersion sub
   expect_length(predict(f, u["x"], type = "mu"), 80L)
 })
 
+test_that("the mean of an NB1 is mu for every finite dispersion", {
+  set.seed(21)
+  u <- data.frame(x = rnorm(400), z = runif(400))
+  u$y <- rnbinom(400, mu = exp(1.5 + 0.3 * u$x), size = 4) * rbinom(400, 1, 0.6)
+  f <- quiet(lkdreg(y ~ x, ~ z, ~ 1, data = u, family = "NB1"))
+  pi <- plogis(f$coefficients$zero[[1L]])
+  expect_gt(pi, 0.2)
+  expect_false(f$at.bound)
+  # Above a predictor of about 37.4, 1 - 1 / phi rounds to 1, and above 709.8 phi overflows
+  a <- f$coefficients$dispersion
+  new <- data.frame(x = 0.5, z = (c(0, 37, 38, 700, 1000) - a[[1L]]) / a[[2L]])
+  mu <- exp(sum(coef(f, "mean") * c(1, 0.5)))
+  expect_no_warning(m <- predict(f, new, type = "mean"))
+  expect_equal(m, rep(mu, 5), tolerance = 1e-14)
+  expect_no_warning(r <- predict(f, new, type = "response"))
+  expect_equal(r, rep((1 - pi) * mu, 5), tolerance = 1e-14)
+})
+
 test_that("print() shows every estimated parameter", {
   shown <- function(f) paste(capture.output(print(f, digits = 5)), collapse = "\n")
   number <- function(v) format(v, digits = 5)
