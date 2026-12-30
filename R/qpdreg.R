@@ -134,9 +134,9 @@
 #' `formula.s` or with `link.r = "log"`. The QPD-II takes longer to fit than the other
 #' families, because the faces of the admissible region are also searched. Its solution is
 #' often on a face, along a flat direction or at a limit (codes 4, 6 and 7), where some or
-#' all standard errors are `NA`. The Pearson residuals of QBD-II and QPD-II fits sum over
-#' the support of each row, so that their time and memory grow with the number of trials,
-#' and they are not practical for a row with more than about 1e8 trials.
+#' all standard errors are `NA`. The expected information, the quantile residuals and
+#' [scoring.rules()] sum over the support of each row, so that their time grows in
+#' proportion to the number of trials.
 #'
 #' ## Data
 #' The response is a two-column matrix of non-negative integers, successes and

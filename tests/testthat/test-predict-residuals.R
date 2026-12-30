@@ -147,3 +147,48 @@ test_that("wormplot() and residuals() leave the random number stream as it was",
     expect_identical(RNGkind(), k)
   }
 })
+
+test_that("the variance of the QBD-II and QPD-II is that of their mass function", {
+  factor_of <- lagrangereg:::qpd2_variance_factor
+  # Rows (n, p, s, r): both signs of s and r, and points next to the bounds of s and r
+  pars <- rbind(c(2, 0.5, -0.2, 0), c(3, 0.3, 0.4, -0.5), c(7, 0.5, -0.5 / 7 * (1 - 1e-9), 0), c(12, 0.9, 0.3, 0),
+                c(40, 0.2, -0.05, 2), c(40, 1e-7, 2, 0), c(41, 1 - 1e-7, 0, 0.3), c(300, 0.4, 1e-3, -1.2e-3),
+                c(300, 0.4, -1e-3, -1e-4), c(5000, 0.5, -1e-4 * (1 - 1e-9), 0), c(5000, 0.05, 0.01, 0.2),
+                c(5000, 0.6, 5, 0), c(5000, 0.5, -2e-4, 1.5), c(1e5, 0.5, 1e-5, 0.01))
+  v <- factor_of(pars[, 1L], pars[, 3L], pars[, 4L])
+  for (i in seq_len(nrow(pars))) {
+    m <- pars[i, 1L]
+    p <- pars[i, 2L]
+    f <- lagrangedist::dqpd2(0:m, m, p, pars[i, 3L], pars[i, 4L])
+    expect_equal(sum((0:m - m * p)^2 * f) / (m * p * (1 - p)), v[i], tolerance = 1e-11, info = i)
+  }
+  # Closed forms: binomial, beta-binomial and one trial, up to the largest number of trials
+  top <- .Machine$integer.max
+  expect_identical(factor_of(c(0, 1, 9, top), c(0, -3, 0, 0), c(0, 3, 0, 0)), rep(1, 4))
+  expect_equal(factor_of(c(50, top, top), c(0, 0, 0.3), c(0.3, 0.3, -0.3)), 1 + (c(50, top, top) - 1) * 0.3 / 1.3,
+               tolerance = 1e-14)
+  # For n s fixed the limit is the variance ratio (1 + n s)^2 of the restricted generalized Poisson law
+  expect_equal(factor_of(rep(top, 3), c(-0.5, 1, 20) / top * (1 - 1e-12), rep(0, 3)), c(0.25, 4, 441), tolerance = 1e-6)
+})
+
+test_that("Pearson residuals are available for the largest number of trials", {
+  top <- .Machine$integer.max
+  set.seed(5)
+  size <- c(rep(20, 40), 1e6, 1e8, top, 0)
+  y <- c(rbinom(40, 20, rbeta(40, 4, 6)), 0.41 * 1e6, 0.4 * 1e8, floor(0.39 * top), 0)
+  for (family in c("QBD2", "QPD2")) {
+    f <- bounded(family = family)
+    # The fitted law of rows with these trials
+    f$size <- as.integer(size)
+    f$y <- as.integer(y)
+    f$linear.predictors <- rep(qlogis(0.4), 44)
+    f$s <- ifelse(size > 0, 0.4 * 0.8 / pmax(size, 1), 0)
+    f$r <- rep(if (family == "QBD2") 0 else 0.02, 44)
+    f$fitted.values <- 0.4 * size
+    e <- residuals(f, type = "pearson")
+    expect_true(all(is.finite(e)))
+    expect_identical(e[44], 0)
+    v <- lagrangereg:::qpd2_variance_factor(size, f$s, f$r)
+    expect_equal(e[1:43], ((y - 0.4 * size) / sqrt(size * 0.24 * v))[1:43], tolerance = 1e-12)
+  }
+})

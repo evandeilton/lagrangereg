@@ -211,8 +211,16 @@ where \eqn{V(C)}{V(C)} is \eqn{\phi\mu}{phi mu}, or the variance of the
 truncated distribution, summed over its support. For \code{\link[=qpdreg]{qpdreg()}},
 \eqn{v}{v} is \eqn{n p q}{n p q} for binomial,
 \eqn{n p q\{1 + (n - 1) r/(1 + r)\}}{n p q (1 + (n - 1) r/(1 + r))} for
-beta-binomial, and the sum over \eqn{0, \ldots, n}{0, ..., n} for QBD-II
-and QPD-II.}
+beta-binomial, and \eqn{n p q\{1 + (n - 1) e_0\}}{n p q (1 + (n - 1) e_0)} for
+QBD-II and QPD-II, where \eqn{e_{n-1} = 0}{e_{n-1} = 0} and
+\deqn{e_j = \frac{(j + 2) s + (j + 1) r + (n - 2 - j) s e_{j+1}}{1 + n s + (j + 1) r},
+    \quad j = n - 2, \ldots, 0,}{e_j = ((j + 2) s + (j + 1) r + (n - 2 - j) s e_{j+1}) / (1 + n s + (j + 1) r),
+    j = n - 2, ..., 0,}
+with \eqn{(s, r)}{(s, r)} replaced by \eqn{(s + r, -r)}{(s + r, -r)} for
+\eqn{r < 0}{r < 0}. This is the exact variance. The recursion is started where the
+terms left out change the factor of \eqn{n p q}{n p q} by less than
+\eqn{2^{-60}}{2^-60}, so that it takes
+at most about \eqn{12\sqrt{n}}{12 sqrt(n)} steps.}
 \item{\code{"quantile"}}{randomized quantile residuals (Dunn and Smyth, 1996),
 \eqn{\Phi^{-1}(u_i)}{qnorm(u_i)} with \eqn{u_i}{u_i} uniform on
 \eqn{(F_i(y_i - 1), F_i(y_i))}{(F_i(y_i - 1), F_i(y_i))} and limited to

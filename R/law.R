@@ -261,23 +261,54 @@ need_size <- function(law) {
   }
 }
 
-# Variance of the bounded models: closed forms for binomial and beta-binomial, and the sum over
-# 0, ..., n of (y - n p)^2 P(y) for QBD-II and QPD-II
+# Variance n p q (1 + (n - 1) e) of the bounded models, with e = 0 for the binomial and e = r / (1 + r) for
+# the beta-binomial
 bounded_variance <- function(object, law = bounded_law(object)) {
   v <- law$size * law$p * law$q
-  if (object$family == "BetaBinomial") v <- v * (1.0 + (law$size - 1.0) * law$r / (1.0 + law$r))
-  if (object$family %in% c("Binomial", "BetaBinomial")) return(v)
-  k <- small_tail(object)
-  rows <- which(law$size > 0L)
-  # Blocks of about 1e6 support points bound the memory
-  for (i in split(rows, cumsum(as.double(law$size[rows])) %/% 1e6)) {
-    len <- law$size[i] + 1L
-    y <- sequence(len) - 1L
-    j <- rep(i, len)
-    f <- lagrangedist::dqpd2(y, law$size[j], k$prob[j], law$s[j], law$r[j])
-    v[i] <- rowsum((y - law$size[j] * k$prob[j])^2 * f, j, reorder = FALSE)[, 1L]
+  switch(object$family,
+    Binomial = v,
+    BetaBinomial = v * (1.0 + (law$size - 1.0) * law$r / (1.0 + law$r)),
+    v * qpd2_variance_factor(as.double(law$size), law$s, law$r)
+  )
+}
+
+# Factor 1 + (n - 1) e_0 of the variance of the QPD-II, which does not depend on p. The probabilities are
+# A_y(p) A_{n-y}(q) / A_n(1) with sum_y A_y(a) z^y = B(z)^a, so that E{Y (n - Y)} = p q [z^n] B (z B'/B)^2 / A_n(1).
+# Lagrange inversion of this coefficient gives, for r >= 0, the finite recursion e_{n-1} = 0 and
+#   e_j = {(j + 2) s + (j + 1) r + (n - 2 - j) s e_{j+1}} / {1 + n s + (j + 1) r},  j = n - 2, ..., 0,
+# where every |e_j| <= 1. With w_j = 1 + (j + 2) s + (j + 1) r >= 1/2 and e_j = 1 - 1 / w_j + d_j it is
+#   d_j = f_j {d_{j+1} + (s + r) / (w_j w_{j+1})},  f_j = (n - 2 - j) s / {1 + n s + (j + 1) r},
+# whose terms are nonnegative for s >= 0 and do not grow with j for s < 0, where they alternate.
+qpd2_variance_factor <- function(n, s, r) {
+  out <- ifelse(n < 2, 1.0, NA_real_)
+  # (s + r, -r) gives the same law as (s, r)
+  s <- ifelse(r < 0.0, s + r, s)
+  r <- abs(r)
+  # The weight of d_K, |d_K| <= 2, in d_0 is at most |f_0| exp(-x l - x^2 / (2 n)), x = K - 1, for |f_j| <= exp(-l) <= 1,
+  # j >= 1. The recursion starts from d_K = 0 at the K where the weight is 2^-61 / n.
+  ns <- n * s
+  l <- pmax(-log(abs(ns) / (1.0 + ns + 2.0 * r)), 0.0)
+  size <- log(n) + 61.0 * log(2.0) + log1p(abs(ns) / (1.0 + ns + r))
+  K <- pmin(n - 2.0, 1.0 + ceiling(2.0 * size / (l + sqrt(l^2 + 2.0 * size / n))))
+  rows <- which(n >= 2 & !is.na(K))
+  # Rows with a similar number of steps are computed together
+  for (i in split(rows, ceiling(log2(K[rows] + 1.0)))) {
+    ni <- n[i]
+    si <- s[i]
+    ri <- r[i]
+    A <- 1.0 + ns[i]
+    d <- 0.0
+    w1 <- 1.0 + (max(K[i]) + 3.0) * si + (max(K[i]) + 2.0) * ri
+    for (j in max(K[i]):0) {
+      m <- ni - 2.0 - j
+      w <- 1.0 + (j + 2.0) * si + (j + 1.0) * ri
+      d <- (m > 0.0) * m * si / (A + (j + 1.0) * ri) * (d + (si + ri) / (w * w1))
+      w1 <- w
+    }
+    # 1 - 1 / w_0 without cancellation
+    out[i] <- 1.0 + (ni - 1.0) * ((2.0 * si + ri) / w + d)
   }
-  v
+  out
 }
 
 # Matrix of the scores of the observations at the estimates, one row per observation
