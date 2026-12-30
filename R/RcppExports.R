@@ -33,6 +33,10 @@ lkd_scoring_rules_cpp <- function(y, mu, phi, beta, eta_pi, truncate, t_cap) {
     .Call(`_lagrangereg_lkd_scoring_rules_cpp`, y, mu, phi, beta, eta_pi, truncate, t_cap)
 }
 
+lkd_profile_cpp <- function(par, a, value, y, X, Z_phi, V_zi, offset, model_code, regime_code, t_cap, maxit, reltol, gradtol, nb1_low = -300.0) {
+    .Call(`_lagrangereg_lkd_profile_cpp`, par, a, value, y, X, Z_phi, V_zi, offset, model_code, regime_code, t_cap, maxit, reltol, gradtol, nb1_low)
+}
+
 qpd2_fit_cpp <- function(par_init, y, size, X, Z_s, offset, model_code, link_code, link_s_code, link_r_code, tau, maxit, reltol, gradtol, compute_fisher, trace, top = -1e300, top_limit = -1e300) {
     .Call(`_lagrangereg_qpd2_fit_cpp`, par_init, y, size, X, Z_s, offset, model_code, link_code, link_s_code, link_r_code, tau, maxit, reltol, gradtol, compute_fisher, trace, top, top_limit)
 }
@@ -51,5 +55,9 @@ qpd2_scores_cpp <- function(par, y, size, X, Z_s, offset, model_code, link_code,
 
 qpd2_scoring_rules_cpp <- function(y, size, prob, s, r) {
     .Call(`_lagrangereg_qpd2_scoring_rules_cpp`, y, size, prob, s, r)
+}
+
+qpd2_profile_cpp <- function(par, a, value, y, size, X, Z_s, offset, model_code, link_code, link_s_code, link_r_code, tau, r_positive, far, maxit, reltol, gradtol) {
+    .Call(`_lagrangereg_qpd2_profile_cpp`, par, a, value, y, size, X, Z_s, offset, model_code, link_code, link_s_code, link_r_code, tau, r_positive, far, maxit, reltol, gradtol)
 }
 

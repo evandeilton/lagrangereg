@@ -167,6 +167,31 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
+// lkd_profile_cpp
+List lkd_profile_cpp(const arma::vec& par, const arma::vec& a, double value, const arma::ivec& y, const arma::mat& X, const arma::mat& Z_phi, const arma::mat& V_zi, const arma::vec& offset, int model_code, int regime_code, int t_cap, int maxit, double reltol, double gradtol, double nb1_low);
+RcppExport SEXP _lagrangereg_lkd_profile_cpp(SEXP parSEXP, SEXP aSEXP, SEXP valueSEXP, SEXP ySEXP, SEXP XSEXP, SEXP Z_phiSEXP, SEXP V_ziSEXP, SEXP offsetSEXP, SEXP model_codeSEXP, SEXP regime_codeSEXP, SEXP t_capSEXP, SEXP maxitSEXP, SEXP reltolSEXP, SEXP gradtolSEXP, SEXP nb1_lowSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< const arma::vec& >::type par(parSEXP);
+    Rcpp::traits::input_parameter< const arma::vec& >::type a(aSEXP);
+    Rcpp::traits::input_parameter< double >::type value(valueSEXP);
+    Rcpp::traits::input_parameter< const arma::ivec& >::type y(ySEXP);
+    Rcpp::traits::input_parameter< const arma::mat& >::type X(XSEXP);
+    Rcpp::traits::input_parameter< const arma::mat& >::type Z_phi(Z_phiSEXP);
+    Rcpp::traits::input_parameter< const arma::mat& >::type V_zi(V_ziSEXP);
+    Rcpp::traits::input_parameter< const arma::vec& >::type offset(offsetSEXP);
+    Rcpp::traits::input_parameter< int >::type model_code(model_codeSEXP);
+    Rcpp::traits::input_parameter< int >::type regime_code(regime_codeSEXP);
+    Rcpp::traits::input_parameter< int >::type t_cap(t_capSEXP);
+    Rcpp::traits::input_parameter< int >::type maxit(maxitSEXP);
+    Rcpp::traits::input_parameter< double >::type reltol(reltolSEXP);
+    Rcpp::traits::input_parameter< double >::type gradtol(gradtolSEXP);
+    Rcpp::traits::input_parameter< double >::type nb1_low(nb1_lowSEXP);
+    rcpp_result_gen = Rcpp::wrap(lkd_profile_cpp(par, a, value, y, X, Z_phi, V_zi, offset, model_code, regime_code, t_cap, maxit, reltol, gradtol, nb1_low));
+    return rcpp_result_gen;
+END_RCPP
+}
 // qpd2_fit_cpp
 List qpd2_fit_cpp(const arma::vec& par_init, const arma::ivec& y, const arma::ivec& size, const arma::mat& X, const arma::mat& Z_s, const arma::vec& offset, int model_code, int link_code, int link_s_code, int link_r_code, double tau, int maxit, double reltol, double gradtol, bool compute_fisher, bool trace, double top, double top_limit);
 RcppExport SEXP _lagrangereg_qpd2_fit_cpp(SEXP par_initSEXP, SEXP ySEXP, SEXP sizeSEXP, SEXP XSEXP, SEXP Z_sSEXP, SEXP offsetSEXP, SEXP model_codeSEXP, SEXP link_codeSEXP, SEXP link_s_codeSEXP, SEXP link_r_codeSEXP, SEXP tauSEXP, SEXP maxitSEXP, SEXP reltolSEXP, SEXP gradtolSEXP, SEXP compute_fisherSEXP, SEXP traceSEXP, SEXP topSEXP, SEXP top_limitSEXP) {
@@ -275,6 +300,34 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
+// qpd2_profile_cpp
+List qpd2_profile_cpp(const arma::vec& par, const arma::vec& a, double value, const arma::ivec& y, const arma::ivec& size, const arma::mat& X, const arma::mat& Z_s, const arma::vec& offset, int model_code, int link_code, int link_s_code, int link_r_code, double tau, bool r_positive, double far, int maxit, double reltol, double gradtol);
+RcppExport SEXP _lagrangereg_qpd2_profile_cpp(SEXP parSEXP, SEXP aSEXP, SEXP valueSEXP, SEXP ySEXP, SEXP sizeSEXP, SEXP XSEXP, SEXP Z_sSEXP, SEXP offsetSEXP, SEXP model_codeSEXP, SEXP link_codeSEXP, SEXP link_s_codeSEXP, SEXP link_r_codeSEXP, SEXP tauSEXP, SEXP r_positiveSEXP, SEXP farSEXP, SEXP maxitSEXP, SEXP reltolSEXP, SEXP gradtolSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< const arma::vec& >::type par(parSEXP);
+    Rcpp::traits::input_parameter< const arma::vec& >::type a(aSEXP);
+    Rcpp::traits::input_parameter< double >::type value(valueSEXP);
+    Rcpp::traits::input_parameter< const arma::ivec& >::type y(ySEXP);
+    Rcpp::traits::input_parameter< const arma::ivec& >::type size(sizeSEXP);
+    Rcpp::traits::input_parameter< const arma::mat& >::type X(XSEXP);
+    Rcpp::traits::input_parameter< const arma::mat& >::type Z_s(Z_sSEXP);
+    Rcpp::traits::input_parameter< const arma::vec& >::type offset(offsetSEXP);
+    Rcpp::traits::input_parameter< int >::type model_code(model_codeSEXP);
+    Rcpp::traits::input_parameter< int >::type link_code(link_codeSEXP);
+    Rcpp::traits::input_parameter< int >::type link_s_code(link_s_codeSEXP);
+    Rcpp::traits::input_parameter< int >::type link_r_code(link_r_codeSEXP);
+    Rcpp::traits::input_parameter< double >::type tau(tauSEXP);
+    Rcpp::traits::input_parameter< bool >::type r_positive(r_positiveSEXP);
+    Rcpp::traits::input_parameter< double >::type far(farSEXP);
+    Rcpp::traits::input_parameter< int >::type maxit(maxitSEXP);
+    Rcpp::traits::input_parameter< double >::type reltol(reltolSEXP);
+    Rcpp::traits::input_parameter< double >::type gradtol(gradtolSEXP);
+    rcpp_result_gen = Rcpp::wrap(qpd2_profile_cpp(par, a, value, y, size, X, Z_s, offset, model_code, link_code, link_s_code, link_r_code, tau, r_positive, far, maxit, reltol, gradtol));
+    return rcpp_result_gen;
+END_RCPP
+}
 
 static const R_CallMethodDef CallEntries[] = {
     {"_lagrangereg_lkd_fit_cpp", (DL_FUNC) &_lagrangereg_lkd_fit_cpp, 16},
@@ -285,11 +338,13 @@ static const R_CallMethodDef CallEntries[] = {
     {"_lagrangereg_lkd_truncated_cpp", (DL_FUNC) &_lagrangereg_lkd_truncated_cpp, 2},
     {"_lagrangereg_lkd_law_cpp", (DL_FUNC) &_lagrangereg_lkd_law_cpp, 5},
     {"_lagrangereg_lkd_scoring_rules_cpp", (DL_FUNC) &_lagrangereg_lkd_scoring_rules_cpp, 7},
+    {"_lagrangereg_lkd_profile_cpp", (DL_FUNC) &_lagrangereg_lkd_profile_cpp, 15},
     {"_lagrangereg_qpd2_fit_cpp", (DL_FUNC) &_lagrangereg_qpd2_fit_cpp, 18},
     {"_lagrangereg_qpd2_face_cpp", (DL_FUNC) &_lagrangereg_qpd2_face_cpp, 12},
     {"_lagrangereg_qpd2_local_influence_cpp", (DL_FUNC) &_lagrangereg_qpd2_local_influence_cpp, 12},
     {"_lagrangereg_qpd2_scores_cpp", (DL_FUNC) &_lagrangereg_qpd2_scores_cpp, 11},
     {"_lagrangereg_qpd2_scoring_rules_cpp", (DL_FUNC) &_lagrangereg_qpd2_scoring_rules_cpp, 5},
+    {"_lagrangereg_qpd2_profile_cpp", (DL_FUNC) &_lagrangereg_qpd2_profile_cpp, 18},
     {NULL, NULL, 0}
 };
 

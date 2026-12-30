@@ -41,7 +41,8 @@
 #' attributes `df` and `nobs`, so that [stats::AIC()] and [stats::BIC()]
 #' apply. `nobs()` returns the number of observations used, `fitted()` the
 #' component `fitted.values` (see [lkdreg()] and [qpdreg()]), and
-#' [stats::confint()] gives Wald intervals from `coef()` and `vcov()`.
+#' [`confint()`][confint.lagrangereg()] gives Wald intervals from `coef()` and `vcov()`,
+#' or profile likelihood intervals.
 #'
 #' For a fit with `na.action = na.exclude`, `fitted()`, `residuals()` and
 #' `predict()` without `newdata` have one value per row of the data after

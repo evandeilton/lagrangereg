@@ -6,6 +6,7 @@
 #include "lkd_large.h"
 #include "newton_tr.h"
 #include "lkd_limit.h"
+#include "profile.h"
 #include <map>
 #include <memory>
 
@@ -1222,4 +1223,34 @@ List lkd_scoring_rules_cpp(const arma::ivec& y,
     _["mean.rps"] = arma::mean(rps),
     _["mean.dss"] = arma::mean(dss)
   );
+}
+
+// Maximum of the count models with the combination a'par of the parameters fixed at `value`; V_zi without columns means
+// no zero inflation. Without iterations it evaluates the start, moved to that plane.
+// [[Rcpp::export]]
+List lkd_profile_cpp(const arma::vec& par, const arma::vec& a, double value, const arma::ivec& y, const arma::mat& X,
+                     const arma::mat& Z_phi, const arma::mat& V_zi, const arma::vec& offset, int model_code,
+                     int regime_code, int t_cap, int maxit, double reltol, double gradtol, double nb1_low = -300.0) {
+  const lagrangedist::detail::InterruptScope scope;
+  const arma::vec w(y.n_elem, arma::fill::ones);
+  const arma::mat* V = V_zi.n_cols > 0 ? &V_zi : nullptr;
+  const LKDData D{y, X, Z_phi, V, offset, w, model_code, regime_code, t_cap};
+  const arma::vec scale = par_scale(D);
+  const arma::mat Xs = X.each_row() / ltr::column_scale(X).t(), Zs = Z_phi.each_row() / ltr::column_scale(Z_phi).t();
+  const arma::mat Vs = V_zi.each_row() / ltr::column_scale(V_zi).t();
+  LKDData S{y, Xs, Zs, V != nullptr ? &Vs : nullptr, offset, w, model_code, regime_code, t_cap};
+  S.nb1_low = nb1_low;
+  ltr::Options opt = lkd_options(S, maxit, reltol, gradtol, false);
+  if (S.regime != 1 && !S.fixed_b() && maxit > 0) {
+    const auto K = std::make_shared<SupportKinks>(S, opt.dec_tol);
+    using Ids = std::vector<std::pair<int, int>>;
+    opt.kinks.near = [K](const arma::vec& q, const arma::mat* N, const arma::vec& d, double r) { return K->near(q, N, d, r); };
+    opt.kinks.at = [K](const arma::vec& q, const Ids& id) { return K->at(q, id); };
+    opt.kinks.branch = [K](const arma::vec& q, const Ids& id, int o) { return K->branch(q, id, o); };
+  }
+  const ltr::Bounds B = lkd_bounds(S);
+  const lprof::PlaneFit f = lprof::maximize_on_plane(
+    [&](const arma::vec& p, int o, double m) { return eval_lkd(p, S, o, m); },
+    par % scale, a / scale, value, opt, static_cast<int>(y.n_elem), B, B.C.n_rows);
+  return lprof::plane_result(f, scale);
 }

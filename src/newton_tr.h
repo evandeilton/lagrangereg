@@ -12,6 +12,11 @@
 // Parameters are expected on a common scale (design columns with unit root mean square).
 namespace ltr {
 
+// Least squares solution x of A x = b, of minimum norm when the columns of A are dependent
+inline bool least_squares(arma::vec& x, const arma::mat& A, const arma::vec& b) {
+  return arma::solve(x, A, b, arma::solve_opts::no_approx) || arma::solve(x, A, b, arma::solve_opts::force_approx);
+}
+
 // Convergence codes returned to R (documented in lagrangereg.control)
 enum Code {
   OK = 0,        // interior maximum: -H positive definite, Newton decrement below tolerance
@@ -912,7 +917,7 @@ Fit bounded_phase(F f, const arma::vec& par0, const Options& opt, bool stop_at_w
       // Multipliers: score = sum of lambda_i * (row i), with lambda_i pointing out of the domain
       const arma::mat A = B.C.rows(arma::uvec(act)).t();
       arma::vec lambda;
-      if (arma::solve(lambda, A, out.ev.grad)) {
+      if (least_squares(lambda, A, out.ev.grad)) {
         lambda %= arma::vec(side);
         for (arma::uword i = 0; i < act.size(); ++i) if (released[act[i]] >= 2) lambda[i] = 0.0;
         const arma::uword worst = lambda.index_min();
@@ -1056,7 +1061,7 @@ inline arma::vec nnls(const arma::mat& A, const arma::vec& b) {
     while (!P.empty()) {
       const arma::uvec idx(P);
       arma::vec s;
-      if (!arma::solve(s, A.cols(idx), b)) return x;
+      if (!least_squares(s, A.cols(idx), b)) return x;
       if (s.min() > 0.0) { x.zeros(); x.elem(idx) = s; break; }
       double t = 1.0;
       for (arma::uword k = 0; k < s.n_elem; ++k) {

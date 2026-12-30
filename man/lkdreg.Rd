@@ -346,8 +346,9 @@ In the truncated regime the log-likelihood has kinks where counts enter the supp
 described above. The standard errors come from the smooth piece that holds the maximum.
 When many observations are truncated, the log-likelihood of an LKD fit can fall much
 faster over a distance of one standard error than this curvature says, mostly for
-\code{eta.beta}, and the interval from \code{\link[stats:confint]{stats::confint()}} can then be much too wide on that
-side.
+\code{eta.beta}, and the Wald interval can then be much too wide on that side. The profile
+likelihood intervals of \code{\link[=confint.lagrangereg]{confint(fit, type = "profile")}} follow
+the log-likelihood across the kinks and are preferable for such fits.
 
 The time of an LKD fit grows with the size of the counts, and is longer when the
 dispersion submodel has no constant. With counts of about 1e6 or more the log-likelihood

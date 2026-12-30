@@ -5,6 +5,7 @@
 #include <lagrangedist.h>
 #include <cstdint>
 #include "newton_tr.h"
+#include "profile.h"
 #ifdef _OPENMP
 #include <omp.h>
 #endif
@@ -209,16 +210,18 @@ inline void dispersion_range(bool identity, double& lo, double& hi) noexcept {
   hi = identity ? kMaxIdentity : kMaxEta;
 }
 
-// Dispersion predictor and r parameter; false when one is outside its representable range
+// Dispersion predictor and r parameter; false when one is outside its representable range, for the log-type links of s
+// from -far
 bool qpd2_dispersion_predictors(const arma::vec& par, const arma::mat& Z_s, arma::uword px,
                                 int model_code, int link_s_code, int link_r_code,
-                                arma::vec& eta2, double& eta_r) {
+                                arma::vec& eta2, double& eta_r, double far = kFarEta) {
   const arma::uword ps = Z_s.n_cols;
   if (model_code == 1 || model_code == 3) eta2 = Z_s * par.subvec(px, px + ps - 1);
   if (model_code == 2) eta_r = par[px];
   if (model_code == 3) eta_r = par[px + ps];
   double lo_s, hi_s, lo_r, hi_r;
   dispersion_range(link_s_code == 2, lo_s, hi_s);
+  if (link_s_code != 2) lo_s = -far;
   dispersion_range(model_code == 3 && link_r_code == 0, lo_r, hi_r);
   auto inside = [](double a, double b, double lo, double hi) {
     return a >= lo * (1.0 + kBoundTol) && b <= hi * (1.0 + kBoundTol);
@@ -243,7 +246,8 @@ QPD2EvalPack eval_qpd2_model(const arma::vec& par,
                              double tau,
                              int order,
                              bool need_fisher,
-                             double mu_b = 0.0) {
+                             double mu_b = 0.0,
+                             double far = kFarEta) {
   const arma::uword m = y.n_elem;
   const arma::uword px = X.n_cols;
   const arma::uword ps = Z_s.n_cols;
@@ -271,7 +275,7 @@ QPD2EvalPack eval_qpd2_model(const arma::vec& par,
 
   // Predictors outside the representable range are inadmissible: the likelihood is always
   // evaluated at the parameters that are reported
-  if (!qpd2_dispersion_predictors(par, Z_s, px, model_code, link_s_code, link_r_code, eta2, eta_r)) {
+  if (!qpd2_dispersion_predictors(par, Z_s, px, model_code, link_s_code, link_r_code, eta2, eta_r, far)) {
     pack.range = true;
     return pack;
   }
@@ -890,4 +894,62 @@ List qpd2_scoring_rules_cpp(const arma::ivec& y,
     _["mean.brier"] = arma::mean(brier),
     _["mean.rps"] = arma::mean(rps)
   );
+}
+
+// Maximum of the bounded models with the combination a'par of the parameters fixed at `value`. With `r_positive` the
+// parameter r of the identity link is not negative; the predictor of s on a log-type link goes down to `-far`.
+// Without iterations it evaluates the start, moved to that plane.
+// [[Rcpp::export]]
+List qpd2_profile_cpp(const arma::vec& par, const arma::vec& a, double value, const arma::ivec& y,
+                      const arma::ivec& size, const arma::mat& X, const arma::mat& Z_s, const arma::vec& offset,
+                      int model_code, int link_code, int link_s_code, int link_r_code, double tau, bool r_positive,
+                      double far, int maxit, double reltol, double gradtol) {
+  const arma::uword m = X.n_rows, px = X.n_cols, npar = par.n_elem;
+  const bool has_s = model_code == 1 || model_code == 3, has_r = model_code >= 2;
+  const arma::vec sx = ltr::column_scale(X), ss = ltr::column_scale(Z_s);
+  const arma::mat Xs = X.each_row() / sx.t(), Zs = Z_s.each_row() / ss.t();
+  arma::vec scale = sx;
+  if (has_s) scale = arma::join_cols(scale, ss);
+  if (has_r) scale = arma::join_cols(scale, arma::vec(1, arma::fill::ones));
+
+  auto obj = [&](const arma::vec& p, int order, double mu_b) {
+    const QPD2EvalPack k = eval_qpd2_model(p, y, size, Xs, Zs, offset, model_code, link_code, link_s_code,
+                                           link_r_code, tau, order, false, mu_b, far);
+    ltr::Eval e;
+    e.valid = k.valid; e.range = k.range; e.ll = k.ll; e.noise = k.noise;
+    e.grad = k.grad; e.hess = k.hess; e.cmin = k.cmin; e.nu = k.nu;
+    return e;
+  };
+  ltr::Options opt;
+  opt.maxit = maxit;
+  opt.dec_tol = 10.0 * reltol;
+  opt.flat_tol = 100.0 * gradtol;
+  opt.walls = qpd2_has_walls(model_code, link_s_code, link_r_code);
+  ltr::Bounds B;
+  const arma::uword rows = m + (has_s ? m : 0) + (has_r ? 1 : 0);
+  B.C.zeros(rows, npar);
+  B.lo.set_size(rows);
+  B.hi.set_size(rows);
+  double lo, hi;
+  mean_link_range(link_code, lo, hi);
+  B.C.submat(0, 0, m - 1, px - 1) = Xs;
+  B.lo.head(m) = lo - offset;
+  B.hi.head(m) = hi - offset;
+  if (has_s) {
+    dispersion_range(link_s_code == 2, lo, hi);
+    if (link_s_code != 2) lo = -far;
+    B.C.submat(m, px, 2 * m - 1, px + Zs.n_cols - 1) = Zs;
+    B.lo.subvec(m, 2 * m - 1).fill(lo);
+    B.hi.subvec(m, 2 * m - 1).fill(hi);
+  }
+  if (has_r) {
+    dispersion_range(model_code == 3 && link_r_code == 0, lo, hi);
+    B.C(rows - 1, npar - 1) = 1.0;
+    B.lo[rows - 1] = r_positive ? 0.0 : lo;
+    B.hi[rows - 1] = hi;
+  }
+  // The edge r = 0 belongs to the parameter space: its row is not a numerical bound
+  const lprof::PlaneFit f = lprof::maximize_on_plane(obj, par % scale, a / scale, value, opt, static_cast<int>(m), B,
+                                                     r_positive ? rows - 1 : rows);
+  return lprof::plane_result(f, scale);
 }

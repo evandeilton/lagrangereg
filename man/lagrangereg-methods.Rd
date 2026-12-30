@@ -105,7 +105,8 @@ class \code{"lagrangereg"}, which includes the subclasses \code{"lkdreg"} (from
 attributes \code{df} and \code{nobs}, so that \code{\link[stats:AIC]{stats::AIC()}} and \code{\link[stats:BIC]{stats::BIC()}}
 apply. \code{nobs()} returns the number of observations used, \code{fitted()} the
 component \code{fitted.values} (see \code{\link[=lkdreg]{lkdreg()}} and \code{\link[=qpdreg]{qpdreg()}}), and
-\code{\link[stats:confint]{stats::confint()}} gives Wald intervals from \code{coef()} and \code{vcov()}.
+\code{\link[=confint.lagrangereg]{confint()}} gives Wald intervals from \code{coef()} and \code{vcov()},
+or profile likelihood intervals.
 
 For a fit with \code{na.action = na.exclude}, \code{fitted()}, \code{residuals()} and
 \code{predict()} without \code{newdata} have one value per row of the data after
