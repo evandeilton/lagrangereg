@@ -219,6 +219,12 @@ print.lagrangereg <- function(x, digits = max(3L, getOption("digits") - 3L), ...
     cat(sprintf("\nShape parameter: beta = %.4f (eta.beta = %.4f)\n",
                 x$beta, x$coefficients$shape[1L]))
   }
+  if (length(k <- x$coefficients$r) > 0L) {
+    # r on its own scale, and the coefficient where its link is the logarithm
+    log_r <- x$family == "BetaBinomial" || x$link.r == "log"
+    cat("\nShape parameter: r = ", format(if (log_r) exp(k[[1L]]) else k[[1L]], digits = digits),
+        if (log_r) paste0(" (log r = ", format(k[[1L]], digits = digits), ")"), "\n", sep = "")
+  }
   if (length(x$coefficients$zero) > 0L) {
     cat("\nZero-inflation coefficients (logit):\n")
     print.default(format(x$coefficients$zero, digits = digits), print.gap = 2L, quote = FALSE)

@@ -99,3 +99,20 @@ test_that("the mean of an NB1 at its Poisson limit depends on the dispersion sub
   expect_identical(is.na(m), c(FALSE, TRUE))
   expect_length(predict(f, u["x"], type = "mu"), 80L)
 })
+
+test_that("print() shows every estimated parameter", {
+  shown <- function(f) paste(capture.output(print(f, digits = 5)), collapse = "\n")
+  number <- function(v) format(v, digits = 5)
+  for (f in list(cases$BetaBinomial$fit, bounded(family = "QPD2", link.r = "log"))) {
+    r <- f$coefficients$r[[1L]]
+    expect_match(shown(f), paste0("Shape parameter: r = ", number(exp(r)), " (log r = ", number(r), ")"), fixed = TRUE)
+  }
+  f <- bounded(family = "QPD2")
+  expect_match(shown(f), paste0("Shape parameter: r = ", number(coef(f)[["r:(Intercept)"]]), "\n"), fixed = TRUE)
+  expect_no_match(shown(bounded()), "Shape parameter")
+  expect_match(shown(cases$LKD$fit), "Shape parameter: beta")
+  expect_match(shown(cases$GPD$fit), "Zero-inflation coefficients")
+  capture.output(v <- withVisible(print(f)))
+  expect_false(v$visible)
+  expect_identical(v$value, f)
+})
