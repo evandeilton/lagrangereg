@@ -10,7 +10,8 @@ lagrangereg.control(
   gradtol = 1e-08,
   vcov.type = c("observed", "expected", "sandwich"),
   n.threads = 1L,
-  trace = FALSE
+  trace = FALSE,
+  nstart = 0L
 )
 }
 \arguments{
@@ -76,8 +77,10 @@ large \eqn{|r|} can have this code and be slightly below a supremum that
 the log-likelihood approaches as \eqn{|r|} grows without bound.}
 \item{5}{Maximum at a support change of the truncated model, where the
 log-likelihood is not differentiable. The one-sided scores satisfy the
-conditions for a local maximum. The estimates are not asymptotically normal
-there, and the covariance matrix is \code{NA}.}
+conditions for a local maximum. The code is also used where the supports of very
+large counts change at closely spaced points, and the log-likelihood has a maximum
+over many of them but not within the smooth piece at the solution. The estimates are
+not asymptotically normal there, and the covariance matrix is \code{NA}.}
 \item{6}{Stationary point with singular information. Standard errors are \code{NA}
 for the parameters that change along the flat directions. It includes interior
 QPD-II solutions with \eqn{r = 0} under an identity link for \eqn{r}, where

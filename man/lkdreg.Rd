@@ -347,8 +347,10 @@ faster over a distance of one standard error than this curvature says, mostly fo
 side.
 
 The time of an LKD fit grows with the size of the counts, and is longer when the
-dispersion submodel has no constant. LKD fits to counts of about 1e6 or more can take a
-long time or end without convergence.
+dispersion submodel has no constant. With counts of about 1e6 or more the log-likelihood
+can have very many closely spaced kinks. Most of these fits take seconds, but some take
+minutes or end without convergence (code 3). A fit ends with code 5 where the smooth
+piece at the maximum has no maximum of its own, and its standard errors are \code{NA}.
 }
 
 \subsection{Data}{

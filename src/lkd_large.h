@@ -208,6 +208,16 @@ struct TruncMoments {
     const bool large = is_large(mu, phi, beta);
     law = Law(mu, phi, beta, true, t_cap, order < 1 || large);
     if (std::isnan(law.log_z)) return;
+    moments(mu, phi, beta, large);
+  }
+  // Moments of a law that has its normalizer
+  TruncMoments(const Law& known, double mu, double phi, double beta, int order_) : order(order_), law(known) {
+    moments(mu, phi, beta, true);
+  }
+
+private:
+  void moments(double mu, double phi, double beta, bool large) {
+    using namespace lagrangedist::lkd;
     if (order < 1 || !(law.xm < kInf)) { valid = true; return; }
     const bool one_pass = !large;
 
@@ -270,7 +280,6 @@ struct TruncMoments {
     valid = true;
   }
 
-private:
   // Last count, with probability p = kappa E and score U = e / E + v, e the gradient of the factor E that
   // vanishes at the support end; kappa = 0 where derivs_orth_real leaves no factor out.
   // With Q = 1 - p, r = v - E0[U] and moments E0 over the other counts,
@@ -332,24 +341,57 @@ inline TruncEval eval_trunc(int y, const TruncMoments& M) {
   return out;
 }
 
-// Moments of the laws met in one pass over the data: observations with equal parameters share them
+// Mean curvature c d d' of the log-likelihood of one observation in (eta_mu, eta_phi, eta_beta) that comes from the
+// kinks where the next counts m enter the support. With g_m = A(m) + beta, consecutive counts are b < 0 apart in g
+// and each one lowers the slope of the log-likelihood along g by K_m / Z, K_m = a beta^(m - 2) / {m (m - 1) (1 - beta)}:
+// over a distance with many of them this is the curvature K_m / (Z |b|) along g, d the gradient of g.
+struct KinkCurvature { double c = 0.0, d[3] = {0.0, 0.0, 0.0}; };
+
+const double kDenseKinks = 256.0;  // last count from which the kinks count as closely spaced
+
+inline KinkCurvature kink_curvature(const Law& law, int t_cap) {
+  KinkCurvature out;
+  const Kernel& k = law.k;
+  const double m = law.xm + 1.0;
+  if (!(k.b < 0.0) || !(law.xm >= kDenseKinks) || !(law.xm < 0x1p53) || k.bi <= 1e-6 || (t_cap > 0 && m > t_cap)) return out;
+  const double lc = k.la + (m - 2.0) * k.lbe - std::log(m) - std::log(m - 1.0) - std::log(k.om) - law.log_z
+    - std::log(-k.b);
+  const double r = k.w * (k.mu - m);
+  out.d[0] = k.w * k.mu;
+  out.d[1] = -0.5 * r;
+  out.d[2] = -0.5 * k.bi * r - (m - 1.0) * k.bi * k.om;
+  const double size = std::max(std::fabs(out.d[0]), std::max(std::fabs(out.d[1]), std::fabs(out.d[2])));
+  // Curvatures below rounding are left out
+  if (lc + 2.0 * std::log(size) > -30.0 && lc < 600.0) out.c = std::exp(lc);
+  return out;
+}
+
+// Moments of the laws met in the evaluations of one run: observations with equal parameters share them, and a trial
+// point keeps the normalizers of its long sums for the derivatives
 class MomentCache {
 public:
+  // The number of slots affects only memory and time, not the results
+  explicit MomentCache(std::size_t slots = 61) : slots_(slots) {}
+
   const TruncMoments& get(double mu, double phi, double beta, int order, int t_cap) {
     const std::size_t h = std::hash<double>()(mu) ^ (std::hash<double>()(phi) * 1099511628211u) ^
       (static_cast<std::size_t>(t_cap) + 1u);
-    Slot& s = slots_[(h ^ (h >> 17) ^ (h >> 41)) % kSlots];
-    if (!s.used || s.mu != mu || s.phi != phi || s.beta != beta || s.t_cap != t_cap || s.m.order != order) {
-      s.m = TruncMoments(mu, phi, beta, order, t_cap);
+    Slot& s = slots_[(h ^ (h >> 17) ^ (h >> 41)) % slots_.size()];
+    const bool same = s.used && s.mu == mu && s.phi == phi && s.beta == beta && s.t_cap == t_cap;
+    if (!same || s.m.order != order) {
+      if (same && s.m.valid && s.m.order < 1 && order >= 1 && is_large(mu, phi, beta)) {
+        s.m = TruncMoments(Law(s.m.law), mu, phi, beta, order);
+      } else {
+        s.m = TruncMoments(mu, phi, beta, order, t_cap);
+      }
       s.mu = mu; s.phi = phi; s.beta = beta; s.t_cap = t_cap;
       s.used = true;
     }
     return s.m;
   }
 private:
-  static const std::size_t kSlots = 61;  // memory only; the results do not depend on it
   struct Slot { bool used = false; double mu = 0.0, phi = 0.0, beta = 0.0; int t_cap = 0; TruncMoments m; };
-  std::vector<Slot> slots_ = std::vector<Slot>(kSlots);
+  std::vector<Slot> slots_;
 };
 
 } // namespace lkdlarge

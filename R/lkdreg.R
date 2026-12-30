@@ -227,8 +227,10 @@
 #' side.
 #'
 #' The time of an LKD fit grows with the size of the counts, and is longer when the
-#' dispersion submodel has no constant. LKD fits to counts of about 1e6 or more can take a
-#' long time or end without convergence.
+#' dispersion submodel has no constant. With counts of about 1e6 or more the log-likelihood
+#' can have very many closely spaced kinks. Most of these fits take seconds, but some take
+#' minutes or end without convergence (code 3). A fit ends with code 5 where the smooth
+#' piece at the maximum has no maximum of its own, and its standard errors are `NA`.
 #'
 #' ## Data
 #' The response must hold non-negative integers, up to a relative rounding error
@@ -572,15 +574,17 @@ lkdreg <- function(formula,
     # Only the fits of the zero-inflated truncated models are reported
     back <- if (m$v > 0L && m$regime != "full" && m$fam %in% c("GPD", "LKD")) origin
     A <- if (is.null(back)) X else D
+    # known: maxima of other runs, as from verified(); a run that would end at or below them stops as not valid.
     # EM iterations help only when the inflation part was not fitted jointly with the counts
-    function(par, maxit = control$maxit, warm = FALSE, known = -Inf) {
+    function(par, maxit = control$maxit, warm = FALSE, known = c(-Inf, -Inf)) {
       em <- if (!warm && maxit > 0L && isTRUE(attr(par, "em"))) 2L else 0L
       if (m$v == 0L) {
         lkd_fit_cpp(par, y, X, Z, off, code, reg, tc,
-                    maxit, control$reltol, control$gradtol, control$trace, limit, known, low)
+                    maxit, control$reltol, control$gradtol, control$trace, limit, known[1L], known[2L], low)
       } else {
         f <- zilkd_fit_cpp(par[seq_len(nc)], par[-seq_len(nc)], y, A, Z, V, off, code, reg, tc,
-                           maxit, control$reltol, control$gradtol, em, control$trace, back$center, back$unit, low)
+                           maxit, control$reltol, control$gradtol, em, control$trace, back$center, back$unit,
+                           known[1L], known[2L], low)
         # The search goes on from the centered coefficients: they stay exactly on the active bounds
         if (!is.null(back)) f[c("par", "reported")] <- f[c("searched", "par")]
         f
@@ -685,7 +689,7 @@ lkdreg <- function(formula,
       }
       par[[i]] <- c(g, d, level[i], w$a)
       if (!all(is.finite(g))) break
-      f <- run(par[[i]], maxit = 0L)
+      f <- run(par[[i]], maxit = -1L)
       if (isTRUE(f$valid) && is.finite(f$ll)) val[i] <- f$ll
       # The dispersion grows with eta.beta, and so does the cost of the laws: stop well past the dispersion of the data
       # once the log-likelihood has fallen
@@ -762,7 +766,7 @@ lkdreg <- function(formula,
     }
     run <- engine(m, low = -301.0 * reach)
     value <- function(p) {
-      f <- run(p, maxit = 0L)
+      f <- run(p, maxit = -1L)
       if (isTRUE(f$valid)) f$ll else -Inf
     }
     top <- if (is.null(limit)) -Inf else value(limit)
@@ -867,7 +871,7 @@ lkdreg <- function(formula,
         if (m$fam == "GPD" && m$regime != "full" && !m$z) {
           for (s in separated) {
             # Worth a run only where the counts agree with the degenerate laws
-            f <- engine(m)(s, maxit = 0L)
+            f <- engine(m)(s, maxit = -1L)
             if (isTRUE(f$valid) && f$ll > attr(w, "ll")) starts <- c(starts, list(structure(s, keep = TRUE)))
           }
         }

@@ -23,6 +23,7 @@ enum Code {
   FLAT = 6,      // stationary point with singular information
   LIMIT = 7,     // supremum approached as a parameter runs to its limit
   HITWALL = 99,  // internal: trial points keep leaving the domain
+  BELOW = 97,    // the run would end at or below a maximum that is known already
   HITBOUND = 98  // internal: the step ended on a predictor bound
 };
 
@@ -33,6 +34,7 @@ struct Eval {
   double noise = 0.0;  // rounding error of ll
   arma::vec grad;
   arma::mat hess;
+  arma::mat kink;  // mean curvature of closely spaced kinks, which hess does not contain; empty without them
   double cmin = std::numeric_limits<double>::infinity();  // smallest wall slack
   double nu = 0.0;                                        // total wall multiplier
 };
@@ -114,9 +116,12 @@ struct Options {
   int maxit = 500;
   double dec_tol = 1e-9;   // predicted log-likelihood gain (half the squared Newton decrement)
   double known = -1e300;   // verified maximum from another start
+  // Values of an interior maximum and of a supremum at a limit from other starts: a run that cannot end above them stops
+  double top = -arma::datum::inf, top_limit = -arma::datum::inf;
   double wall_tol = 1e-3;  // scaled tangential score allowed at the end of a barrier path
   double flat_tol = 1e-6;  // scaled score allowed along directions without curvature
   double eig_tol = 1e-9;   // scaled eigenvalues below this value count as zero curvature
+  bool direct = true;      // derivatives at trial points that are likely accepted; costly where a rejected one is expensive
   bool walls = false;      // the domain has walls reachable by the parameters
   Kinks kinks;             // support-change kinks of the log-likelihood, if any
   bool trace = false;
@@ -589,6 +594,20 @@ bool try_kinks(F f, Fit& r, double radius, const Options& opt, const Bounds& B, 
   return false;
 }
 
+// Code of a maximum of the log-likelihood with the mean curvature of its closely spaced kinks. The smooth piece
+// that holds it need not have a maximum there: where its own Hessian is not negative definite, or its Newton
+// step still predicts a gain, the maximum is held by the kinks around it.
+inline int piece_code(const Eval& e, const Options& opt, double tol) {
+  if (e.kink.n_elem == 0) return OK;
+  const arma::mat A = -0.5 * (e.hess + e.hess.t());
+  const arma::vec D = information_scale(A);
+  arma::vec lam;
+  arma::mat Q;
+  if (!arma::eig_sym(lam, Q, arma::symmatu(A / (D * D.t()))) || lam.min() <= opt.eig_tol) return KINK;
+  const arma::vec g = Q.t() * (e.grad / D);
+  return (0.5 * arma::accu(arma::square(g) / lam) < tol) ? OK : KINK;
+}
+
 // Newton iterations on one smooth objective. F: Eval f(const arma::vec& par, int order)
 // A step that would leave the bounds B is cut there and ends the phase with code HITBOUND.
 template <class F>
@@ -599,12 +618,15 @@ Fit tr_phase(F f, const arma::vec& par0, const Options& opt, bool stop_at_wall, 
   if (!r.ev.valid) { r.code = BADSTART; return r; }
 
   double Delta = -1.0;
-  int n_wall = 0, n_small = 0, n_limit = 0, n_kink = 0, n_ok = 0;
+  int n_wall = 0, n_small = 0, n_limit = 0, n_kink = 0, n_ok = 0, n_piece = 0;
+  bool full_step = false;  // the last iteration took its first trial point
+  double mark = r.ev.ll;      // log-likelihood 10 iterations ago
 
   for (r.iter = 0; r.iter < opt.maxit; ++r.iter) {
     Rcpp::checkUserInterrupt();
     const Eval& e = r.ev;
     arma::mat A = -0.5 * (e.hess + e.hess.t());
+    if (e.kink.n_elem > 0) A += e.kink;
     const arma::vec D = information_scale(A);
     A.each_col() /= D;
     A.each_row() /= D.t();
@@ -642,6 +664,8 @@ Fit tr_phase(F f, const arma::vec& par0, const Options& opt, bool stop_at_wall, 
     const bool curved = !neg && flat_g < opt.flat_tol;
     const arma::vec sn = (Q * un) / D;
     auto finish = [&](int code) {
+      // Differences below the rounding error of the log-likelihood do not count
+      if (code == OK) code = piece_code(r.ev, opt, 10.0 * opt.dec_tol + r.ev.noise);
       r.code = code;
       if (code == LIMIT) {
         r.dir = arma::mat(sn);
@@ -655,6 +679,28 @@ Fit tr_phase(F f, const arma::vec& par0, const Options& opt, bool stop_at_wall, 
         }
       }
     };
+    // Short steps along a curved ridge: a run that stays below a known maximum at ten times its rate, up to the last
+    // iteration, stops
+    if (r.iter > 0 && r.iter % 10 == 0) {
+      if (r.iter > 20 && !opt.kinks.active() &&
+          e.ll + (e.ll - mark) * (opt.maxit - r.iter) < std::max(opt.top, opt.top_limit)) {
+        r.code = BELOW;
+        return r;
+      }
+      mark = e.ll;
+    }
+    if (curved && flat.empty() && dec < 1e-6) {
+      // With a short step the remaining gain is the predicted one. It is twice as large where a parameter runs to its
+      // limit, with a log-likelihood that approaches its supremum exponentially
+      const bool near = arma::max(arma::abs(sn)) <= 0.05;
+      const double end = e.ll + (near ? 1.0 : 2.0) * dec, top = std::max(opt.top, opt.top_limit);
+      // A lower maximum next to kinks is left only if it is the known one: the predicted gain does not cover them
+      if (end <= (near ? opt.top : opt.top_limit) + 1e-8 + (near ? 0.0 : 0.2 * dec) &&
+          (!opt.kinks.active() || end > top - 1e-6)) {
+        r.code = BELOW;
+        return r;
+      }
+    }
     if (curved && dec < opt.dec_tol) {
       if (!flat.empty()) { finish(FLAT); return r; }
       // A Newton step that stays long while the predicted gain is negligible means that a
@@ -664,10 +710,13 @@ Fit tr_phase(F f, const arma::vec& par0, const Options& opt, bool stop_at_wall, 
         const arma::vec cand = r.par + sn;
         const Eval t = f(cand, 2);
         if (t.valid && t.ll >= e.ll - e.noise - 1e-14 * std::abs(e.ll)) { r.par = cand; r.ev = t; }
+        // Between closely spaced kinks the score of the piece itself decreases with further steps
+        if (r.ev.kink.n_elem > 0 && ++n_piece < 5 && piece_code(r.ev, opt, opt.dec_tol) == KINK) continue;
         // Near a ridge of the truncated log-likelihood the smallest eigenvalue vanishes only in the
         // limit: the iterations go on while it falls
         if (opt.kinks.active() && r.par.is_finite() && ++n_ok < 20) {
-          const arma::mat At = -0.5 * (r.ev.hess + r.ev.hess.t());
+          arma::mat At = -0.5 * (r.ev.hess + r.ev.hess.t());
+          if (r.ev.kink.n_elem > 0) At += r.ev.kink;
           const arma::vec Dt = information_scale(At);
           arma::vec now;
           if (arma::eig_sym(now, arma::symmatu(At / (Dt * Dt.t()))) && now.min() < 0.5 * lam.min()) continue;
@@ -710,7 +759,11 @@ Fit tr_phase(F f, const arma::vec& par0, const Options& opt, bool stop_at_wall, 
       const double pred = arma::dot(g, u) - 0.5 * arma::dot(u, lam % u);
       const double unorm = arma::norm(u);
       const arma::vec cand = r.par + s;
-      const Eval t = f(cand, 0);
+      // Where trial points are being accepted the derivatives are formed at once
+      const bool direct = opt.direct && full_step && k == 0;
+      Eval t = f(cand, direct ? 2 : 0);
+      const bool has_hess = direct && t.valid;
+      if (direct && !t.valid && !t.range) t = f(cand, 0);
       if (!t.valid) {
         if (!t.range && stop_at_wall && ++n_wall >= 3) { r.code = HITWALL; return r; }
         Delta = 0.25 * unorm;
@@ -739,14 +792,16 @@ Fit tr_phase(F f, const arma::vec& par0, const Options& opt, bool stop_at_wall, 
                 r.par = cand2;
                 r.ev = full;
                 moved = true;
+                full_step = false;
                 break;
               }
             }
           }
         }
         if (ok) {
-          Eval full = f(cand, 2);
+          const Eval full = has_hess ? t : f(cand, 2);
           if (full.valid) {
+            full_step = k == 0;
             last_gain = ared;
             r.par = cand;
             r.ev = full;
@@ -759,8 +814,11 @@ Fit tr_phase(F f, const arma::vec& par0, const Options& opt, bool stop_at_wall, 
       }
       if (arma::max(arma::abs(s)) < 1e-12) break;
     }
-    // Ten consecutive negligible gains without meeting the test is a stall
-    n_small = (moved && last_gain < 1e-9) ? n_small + 1 : 0;
+    // Ten consecutive negligible gains without meeting the test is a stall. A gain below the rounding error of the
+    // log-likelihood is negligible where the predicted gain is too and no parameter runs to its limit
+    const bool rounding = curved && dec < noise && arma::max(arma::abs(sn)) <= 0.05;
+    n_small = (moved && last_gain < (rounding ? noise : 1e-9)) ? n_small + 1 : 0;
+    if (!moved) full_step = false;
     if (!moved || n_small >= 10) {
       if (curved && dec < 10.0 * opt.dec_tol + noise) finish(flat.empty() ? OK : FLAT);
       else r.code = STALL;
@@ -807,6 +865,8 @@ Fit bounded_phase(F f, const arma::vec& par0, const Options& opt, bool stop_at_w
     const arma::vec base = out.par;
     Options o = opt;
     o.maxit = std::max(act.empty() ? 0 : 1, opt.maxit - used);
+    // The release of an active bound can raise the log-likelihood further
+    if (!act.empty()) o.top = o.top_limit = -arma::datum::inf;
     Fit q;
     if (act.empty()) {
       q = tr_phase(f, base, o, stop_at_wall, B);
@@ -817,7 +877,10 @@ Fit bounded_phase(F f, const arma::vec& par0, const Options& opt, bool stop_at_w
       auto fz = [&](const arma::vec& z, int order) {
         Eval e = f(base + N * z, order);
         if (e.valid && order >= 1) e.grad = N.t() * e.grad;
-        if (e.valid && order >= 2) e.hess = N.t() * e.hess * N;
+        if (e.valid && order >= 2) {
+          e.hess = N.t() * e.hess * N;
+          if (e.kink.n_elem > 0) e.kink = N.t() * e.kink * N;
+        }
         return e;
       };
       if (N.n_cols > 0) {
@@ -1086,6 +1149,7 @@ Fit maximize(G g, const arma::vec& par0, const Options& opt, int nobs, const Bou
   arma::vec start = g(r.par, 0, 1.0).valid ? r.par : par0;
   double ll_start = plain(start, 0).ll;
   Options bopt = opt;
+  bopt.top = bopt.top_limit = -arma::datum::inf;
   bopt.eig_tol = 1e-13;  // the curvature across an active wall is far larger than along it
   Fit b, p;
   // A large weight can push the path into the basin of a lower maximum. The path is then
@@ -1095,11 +1159,26 @@ Fit maximize(G g, const arma::vec& par0, const Options& opt, int nobs, const Bou
     double mu = std::pow(10.0, -std::min(round, 3)) / N;
     for (;; mu *= 0.1) {
       if (opt.trace) Rprintf("barrier weight = %.1e\n", mu * N);
-      bopt.maxit = std::max(1, opt.maxit - used);
       bopt.dec_tol = std::max(opt.dec_tol, 0.05 * mu * N);
       const arma::vec last_par = par;
-      b = bounded_phase([&](const arma::vec& q, int o) { return g(q, o, mu); }, par, bopt, false, B);
-      used += b.iter;
+      const double top = std::max(opt.top, opt.top_limit);
+      double mark = plain(par, 0).ll;
+      for (arma::vec from = par;; from = b.par) {
+        const int left = std::max(1, opt.maxit - used);
+        // With a known maximum, a run that stays below it at ten times its rate stops, as in the smooth iterations
+        bopt.maxit = std::isfinite(top) ? std::min(left, 40) : left;
+        b = bounded_phase([&](const arma::vec& q, int o) { return g(q, o, mu); }, from, bopt, false, B);
+        used += b.iter;
+        if (b.code != MAXIT || used >= opt.maxit) break;
+        const double now = plain(b.par, 0).ll;
+        if (now + 10.0 * std::max(0.0, now - mark) / 40.0 * (opt.maxit - used) < top) {
+          b.ev = plain(b.par, 2);
+          b.code = BELOW;
+          b.iter = used;
+          return b;
+        }
+        mark = now;
+      }
       if (b.code == BADSTART) { b.par = par; b.code = STALL; }
       par = b.par;
       drift = par - last_par;
@@ -1117,6 +1196,7 @@ Fit maximize(G g, const arma::vec& par0, const Options& opt, int nobs, const Bou
     // An interior maximum needs no barrier
     Options popt = opt;
     popt.maxit = std::max(1, opt.maxit - used);
+    popt.top = popt.top_limit = -arma::datum::inf;
     p = bounded_phase(plain, par, popt, true, B);
     used += p.iter;
     p.iter = used;

@@ -47,6 +47,8 @@ struct LKDData {
   const Centering* centering = nullptr;  // set when X is a centered design
   // Lower bound of the NB1 dispersion predictor. The law is the Poisson in double precision far above it
   double nb1_low = -kFarEta;
+  // Laws kept between the evaluations of a run, if any
+  lkdlarge::MomentCache* cache = nullptr;
 
   bool has_phi() const { return model >= 1; }
   bool has_beta() const { return model == 3; }
@@ -109,11 +111,15 @@ ltr::Eval eval_lkd(const arma::vec& par, const LKDData& D, int order, double mu_
   if (wall) allow = D.wall_allowance(par.subvec(px, px + pz - 1), softp, 1e-12);
 
   // Column order of the packed Hessian: 11 12 13 14 22 23 24 33 34 44
-  arma::mat G, H;
+  // K holds the mean curvature of the kinks, 11 12 13 22 23 33
+  arma::mat G, H, K;
   if (order >= 1) G.zeros(n, 4);
   if (order >= 2) H.zeros(n, 10);
   double ll = 0.0, round2 = 0.0;
-  lkdlarge::MomentCache laws, values;
+  lkdlarge::MomentCache own(D.cache != nullptr ? 1 : 61), values;
+  lkdlarge::MomentCache& laws = D.cache != nullptr ? *D.cache : own;
+  // The kinks are closely spaced only in laws with large counts
+  const bool dense = order >= 2 && !D.fixed_b() && D.y.max() > static_cast<int>(lkdlarge::kSwitch);
 
   for (arma::uword i = 0; i < n; ++i) {
     const double wi = D.weights[i];
@@ -144,6 +150,7 @@ ltr::Eval eval_lkd(const arma::vec& par, const LKDData& D, int order, double mu_
     lkdlarge::check_interrupt();
 
     double l, r[3], q[6];
+    lkdlarge::KinkCurvature kc;
     if (trunc) {
       const int last = cap > 0 ? cap : D.t_cap;
       // A zero whose posterior weight in the count law underflows (log-odds below -750) has zero count
@@ -153,9 +160,10 @@ ltr::Eval eval_lkd(const arma::vec& par, const LKDData& D, int order, double mu_
         const TruncEval v = lkdlarge::eval_trunc(0, values.get(mui, phi, be, 0, last));
         skip = v.valid && v.ll_trunc - eta_pi[i] < -750.0;
       }
-      const TruncEval t = lkdlarge::eval_trunc(yi, skip ? values.get(mui, phi, be, 0, last)
-                                                        : laws.get(mui, phi, be, order, last));
+      const lkdlarge::TruncMoments& law = skip ? values.get(mui, phi, be, 0, last) : laws.get(mui, phi, be, order, last);
+      const TruncEval t = lkdlarge::eval_trunc(yi, law);
       if (!t.valid) return E;
+      if (dense && !skip && cap == 0) kc = lkdlarge::kink_curvature(law.law, D.t_cap);
       l = t.ll_trunc;
       r[0] = t.g_mu; r[1] = t.g_phi; r[2] = t.g_beta;
       q[0] = t.h_mumu; q[1] = t.h_muphi; q[2] = t.h_mubeta;
@@ -215,11 +223,16 @@ ltr::Eval eval_lkd(const arma::vec& par, const LKDData& D, int order, double mu_
         h[9] = wz - v;
         for (int k = 0; k < 3; ++k) g[k] *= w0;
         g[3] = z - pi;
+        kc.c *= w0;
       }
     }
     ll += wi * l;
     if (order >= 1) for (int k = 0; k < 4; ++k) G(i, k) = wi * g[k];
     if (order >= 2) for (int k = 0; k < 10; ++k) H(i, k) = wi * h[k];
+    if (kc.c > 0.0) {
+      if (K.n_elem == 0) K.zeros(n, 6);
+      for (int k = 0, a = 0; a < 3; ++a) for (int b = a; b < 3; ++b, ++k) K(i, k) = wi * kc.c * kc.d[a] * kc.d[b];
+    }
     if (wall) {
       E.cmin = std::min(E.cmin, c);
       if (mu_b > 0.0) {
@@ -249,6 +262,8 @@ ltr::Eval eval_lkd(const arma::vec& par, const LKDData& D, int order, double mu_
   static const int id[4][4] = {{0, 1, 2, 3}, {1, 4, 5, 6}, {2, 5, 7, 8}, {3, 6, 8, 9}};
   E.grad.zeros(npar);
   if (order >= 2) E.hess.zeros(npar, npar);
+  static const int ik[3][3] = {{0, 1, 2}, {1, 3, 4}, {2, 4, 5}};
+  if (K.n_elem > 0) E.kink.zeros(npar, npar);
   for (int a = 0; a < 4; ++a) {
     if (M[a] == nullptr || M[a]->n_cols == 0) continue;
     const arma::span sa(at[a], at[a] + M[a]->n_cols - 1);
@@ -261,6 +276,11 @@ ltr::Eval eval_lkd(const arma::vec& par, const LKDData& D, int order, double mu_
       const arma::mat B = M[a]->t() * W;
       E.hess(sa, sb) = B;
       if (b > a) E.hess(sb, sa) = B.t();
+      if (K.n_elem > 0 && b < 3) {
+        const arma::mat C = M[a]->t() * arma::mat(M[b]->each_col() % K.col(ik[a][b]));
+        E.kink(sa, sb) = C;
+        if (b > a) E.kink(sb, sa) = C.t();
+      }
     }
   }
   if (!E.grad.is_finite() || (order >= 2 && !E.hess.is_finite())) E.valid = false;
@@ -308,6 +328,7 @@ ltr::Options lkd_options(const LKDData& D, int maxit, double reltol, double grad
   opt.flat_tol = 100.0 * gradtol;
   opt.walls = D.has_walls();
   opt.trace = trace;
+  opt.direct = D.y.max() <= static_cast<int>(lkdlarge::kSwitch);
   return opt;
 }
 
@@ -700,8 +721,11 @@ Centering make_centering(const arma::mat& X, const arma::vec& m, const arma::vec
 // Maximization in the scaled coordinates par * scale; D holds the scaled designs. With the maximum
 // `limit` of the limit law, a run that is below it at 1 - beta < 1e-6 ends there: the log-likelihood
 // differs from the limit by terms of order sqrt(1 - beta), and a higher value is known.
-ltr::Fit fit_lkd(const arma::vec& par, const LKDData& D, ltr::Options opt, double limit = -arma::datum::inf) {
+ltr::Fit fit_lkd(const arma::vec& par, const LKDData& data, ltr::Options opt, double limit = -arma::datum::inf) {
   arma::vec start = par;
+  LKDData D = data;
+  lkdlarge::MomentCache cache(std::min<std::size_t>(61 + 2 * data.y.n_elem, 8191));
+  if (D.model != 0) D.cache = &cache;
   // The support depends on the parameters only under truncation with b < 0
   if (D.regime != 1 && !D.fixed_b() && opt.maxit > 0) {
     const auto K = std::make_shared<SupportKinks>(D, opt.dec_tol);
@@ -782,15 +806,31 @@ List lkd_result(ltr::Fit& f, const arma::vec& scale, const LKDData& D, const Cen
     _["dropped"] = arma::conv_to<std::vector<int>>::from(dropped));
 }
 
+// A run that was left because it ends at or below a maximum that is known already
+List lkd_below(const ltr::Fit& f, const arma::vec& scale) {
+  return List::create(_["valid"] = false, _["par"] = arma::vec(f.par / scale), _["ll"] = f.ev.ll,
+                      _["iterations"] = f.iter, _["convergence"] = static_cast<int>(ltr::STALL));
+}
+
 // Evaluation of the point `par` itself, without iterations. Next to an edge of the support the rounding of rescaled
 // parameters can move a point to the other side, so the designs D of the reported coefficients alone admit it.
-List lkd_point(const arma::vec& par, const LKDData& D) {
+List lkd_point(const arma::vec& par, const LKDData& data) {
+  LKDData D = data;
+  lkdlarge::MomentCache cache(std::min<std::size_t>(61 + 2 * data.y.n_elem, 8191));
+  D.cache = &cache;
   ltr::Fit f;
   f.par = par;
   f.ev = eval_lkd(par, D, 2, 0.0);
   f.code = f.ev.valid ? ltr::MAXIT : ltr::BADSTART;
   ltr::check_supremum(f);
   return lkd_result(f, arma::vec(par.n_elem, arma::fill::ones), D);
+}
+
+// Log-likelihood at `par` alone: the derivatives of laws with a large support cost much more
+List lkd_value(const arma::vec& par, const LKDData& D) {
+  const ltr::Eval e = eval_lkd(par, D, 0, 0.0);
+  return List::create(_["valid"] = e.valid, _["par"] = par, _["ll"] = e.ll, _["iterations"] = 0,
+                      _["convergence"] = static_cast<int>(e.valid ? ltr::MAXIT : ltr::BADSTART));
 }
 
 arma::vec par_scale(const LKDData& D) {
@@ -873,11 +913,13 @@ List lkd_fit_cpp(const arma::vec& par_init,
                  bool trace,
                  double limit = -1e300,
                  double known = -1e300,
+                 double known_limit = -1e300,
                  double nb1_low = -300.0) {
   const lagrangedist::detail::InterruptScope scope;
   const arma::vec w(y.n_elem, arma::fill::ones);
   LKDData D{y, X, Z_phi, nullptr, offset, w, model_code, regime_code, t_cap};
   D.nb1_low = nb1_low;
+  if (maxit < 0) return lkd_value(par_init, D);
   if (maxit == 0) return lkd_point(par_init, D);
   const arma::vec scale = par_scale(D);
   const arma::mat Xs = X.each_row() / ltr::column_scale(X).t();
@@ -885,9 +927,11 @@ List lkd_fit_cpp(const arma::vec& par_init,
   LKDData S{y, Xs, Zs, nullptr, offset, w, model_code, regime_code, t_cap};
   S.nb1_low = nb1_low;
   ltr::Options opt = lkd_options(S, maxit, reltol, gradtol, trace);
-  opt.known = known;
+  opt.known = opt.top = known;
+  opt.top_limit = known_limit;
   ltr::Fit f = fit_lkd(par_init % scale, S, opt,
                        (model_code == 3 && Z_phi.n_cols > 0) ? limit : R_NegInf);
+  if (f.code == ltr::BELOW) return lkd_below(f, scale);
   return lkd_result(f, scale, D);
 }
 
@@ -930,6 +974,8 @@ List zilkd_fit_cpp(const arma::vec& count_par_init,
                    bool trace,
                    Rcpp::Nullable<Rcpp::NumericVector> center = R_NilValue,
                    Rcpp::Nullable<Rcpp::NumericVector> unit = R_NilValue,
+                   double known = -1e300,
+                   double known_limit = -1e300,
                    double nb1_low = -300.0) {
   const lagrangedist::detail::InterruptScope scope;
   const arma::uword nc = count_par_init.n_elem, pv = V_zi.n_cols;
@@ -953,11 +999,12 @@ List zilkd_fit_cpp(const arma::vec& count_par_init,
   LKDData S{y, Xs, Zs, &Vs, offset, w, model_code, regime_code, t_cap, nullptr, centered};
   S.nb1_low = nb1_low;
 
-  if (maxit == 0 && em_iter == 0) {
+  if (maxit <= 0 && em_iter == 0) {
     // The point is evaluated in the design X, and `searched` returns it as given
     const arma::vec given = arma::join_cols(count_par_init, alpha_init);
     arma::vec at = given;
     if (centered != nullptr) at.head(X.n_cols) = (centering.back * par.head(X.n_cols)) / scale.head(X.n_cols);
+    if (maxit < 0) return lkd_value(at, D);
     List out = lkd_point(at, D);
     if (centered != nullptr) out["searched"] = given;
     out["count.par"] = arma::vec(at.head(nc));
@@ -989,7 +1036,11 @@ List zilkd_fit_cpp(const arma::vec& count_par_init,
     obs = obs_new;
   }
 
-  ltr::Fit f = fit_lkd(par, S, lkd_options(S, maxit, reltol, gradtol, trace));
+  ltr::Options opt = lkd_options(S, maxit, reltol, gradtol, trace);
+  opt.top = known;
+  opt.top_limit = known_limit;
+  ltr::Fit f = fit_lkd(par, S, opt);
+  if (f.code == ltr::BELOW) return lkd_below(f, scale);
   f.iter += em;
   arma::vec searched;
   if (centered != nullptr) {

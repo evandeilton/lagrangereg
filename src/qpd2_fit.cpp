@@ -258,6 +258,10 @@ QPD2EvalPack eval_qpd2_model(const arma::vec& par,
   pack.ll = -std::numeric_limits<double>::infinity();
   pack.grad.zeros(npar);
   if (order >= 2) pack.hess.zeros(npar, npar);
+  // Derivatives of each row in (eta1, eta2, eta_r): G holds 1 2 3 and H holds 11 12 13 22 23 33
+  arma::mat G, H;
+  if (order >= 1) G.zeros(m, 3);
+  if (order >= 2) H.zeros(m, 6);
   if (need_fisher) pack.fisher.zeros(npar, npar);
 
   arma::vec beta = par.subvec(0, px - 1);
@@ -374,57 +378,18 @@ QPD2EvalPack eval_qpd2_model(const arma::vec& par,
       // Total derivatives wrt (eta1, eta2, eta_r)
       const double dl_dp_tot = d.dp + d.ds * ds_dp + e.dp;
       const double dl_dr_tot = d.dr + e.dr;
-      const double g1 = dl_dp_tot * le.dp;
-      const double g2 = d.ds * ds_de2 + e.de;
-      const double g3 = dl_dr_tot * dr_der;
-
-      const arma::rowvec xi = X.row(i);
-      pack.grad.subvec(0, px - 1) += g1 * xi.t();
-
-      if (model_code == 1) {
-        pack.grad.subvec(px, px + ps - 1) += g2 * Z_s.row(i).t();
-      } else if (model_code == 2) {
-        pack.grad[px] += g3;
-      } else if (model_code == 3) {
-        pack.grad.subvec(px, px + ps - 1) += g2 * Z_s.row(i).t();
-        pack.grad[px + ps] += g3;
-      }
-
+      G(i, 0) = dl_dp_tot * le.dp;
+      G(i, 1) = d.ds * ds_de2 + e.de;
+      G(i, 2) = dl_dr_tot * dr_der;
       if (order >= 2) {
         // 2nd derivatives wrt (eta1, eta2, eta_r) by the chain rule
         const double d2l_dp2_tot = d.dpp + 2.0 * d.dps * ds_dp + d.dss * ds_dp * ds_dp + d.ds * d2s_dp2 + e.dpp;
-        const double h11 = d2l_dp2_tot * le.dp * le.dp + dl_dp_tot * le.d2p;
-
-        pack.hess.submat(0, 0, px - 1, px - 1) += h11 * (xi.t() * xi);
-
-        if (model_code == 1 || model_code == 3) {
-          const arma::rowvec zi = Z_s.row(i);
-          const double h12 = ((d.dps + d.dss * ds_dp) * ds_de2 + d.ds * d2s_dpde2 + e.dpe) * le.dp;
-          const double h22 = d.dss * ds_de2 * ds_de2 + d.ds * d2s_de22 + e.dee;
-
-          pack.hess.submat(0, px, px - 1, px + ps - 1) += h12 * (xi.t() * zi);
-          pack.hess.submat(px, 0, px + ps - 1, px - 1) += h12 * (zi.t() * xi);
-          pack.hess.submat(px, px, px + ps - 1, px + ps - 1) += h22 * (zi.t() * zi);
-        }
-
-        if (model_code == 2) {
-          const double h13 = (d.dpr + d.dsr * ds_dp) * le.dp * dr_der;
-          const double h33 = d.drr * dr_der * dr_der + d.dr * d2r_der2;
-          pack.hess.submat(0, px, px - 1, px) += h13 * xi.t();
-          pack.hess.submat(px, 0, px, px - 1) += h13 * xi;
-          pack.hess(px, px) += h33;
-        } else if (model_code == 3) {
-          const arma::uword ir = px + ps;
-          const arma::rowvec zi = Z_s.row(i);
-          const double h13 = (d.dpr + d.dsr * ds_dp + e.dpr) * le.dp * dr_der;
-          const double h23 = (d.dsr * ds_de2 + e.der) * dr_der;
-          const double h33 = (d.drr + e.drr) * dr_der * dr_der + dl_dr_tot * d2r_der2;
-          pack.hess.submat(0, ir, px - 1, ir) += h13 * xi.t();
-          pack.hess.submat(ir, 0, ir, px - 1) += h13 * xi;
-          pack.hess.submat(px, ir, px + ps - 1, ir) += h23 * zi.t();
-          pack.hess.submat(ir, px, ir, px + ps - 1) += h23 * zi;
-          pack.hess(ir, ir) += h33;
-        }
+        H(i, 0) = d2l_dp2_tot * le.dp * le.dp + dl_dp_tot * le.d2p;
+        H(i, 1) = ((d.dps + d.dss * ds_dp) * ds_de2 + d.ds * d2s_dpde2 + e.dpe) * le.dp;
+        H(i, 2) = (d.dpr + d.dsr * ds_dp + e.dpr) * le.dp * dr_der;
+        H(i, 3) = d.dss * ds_de2 * ds_de2 + d.ds * d2s_de22 + e.dee;
+        H(i, 4) = (d.dsr * ds_de2 + e.der) * dr_der;
+        H(i, 5) = (d.drr + e.drr) * dr_der * dr_der + dl_dr_tot * d2r_der2;
       }
 
       if (need_fisher) {
@@ -472,6 +437,32 @@ QPD2EvalPack eval_qpd2_model(const arma::vec& par,
           pack.fisher(ir, ir) += Ie(2, 2);
         }
       }
+    }
+  }
+
+  // Blocks of the score and the Hessian of the submodels present
+  const bool has_s = model_code == 1 || model_code == 3, has_r = model_code >= 2;
+  if (order >= 1) {
+    pack.grad.head(px) = X.t() * G.col(0);
+    if (has_s) pack.grad.subvec(px, px + ps - 1) = Z_s.t() * G.col(1);
+    if (has_r) pack.grad[npar - 1] = arma::accu(G.col(2));
+  }
+  if (order >= 2) {
+    pack.hess.submat(0, 0, px - 1, px - 1) = X.t() * arma::mat(X.each_col() % H.col(0));
+    if (has_s) {
+      const arma::span sx(0, px - 1), ss(px, px + ps - 1);
+      const arma::mat C = X.t() * arma::mat(Z_s.each_col() % H.col(1));
+      pack.hess(sx, ss) = C;
+      pack.hess(ss, sx) = C.t();
+      pack.hess(ss, ss) = Z_s.t() * arma::mat(Z_s.each_col() % H.col(3));
+    }
+    if (has_r) {
+      arma::vec c(npar, arma::fill::zeros);
+      c.head(px) = X.t() * H.col(2);
+      if (has_s) c.subvec(px, px + ps - 1) = Z_s.t() * H.col(4);
+      c[npar - 1] = arma::accu(H.col(5));
+      pack.hess.col(npar - 1) = c;
+      pack.hess.row(npar - 1) = c.t();
     }
   }
 
@@ -600,7 +591,16 @@ List qpd2_fit_cpp(const arma::vec& par_init,
                   double reltol,
                   double gradtol,
                   bool compute_fisher,
-                  bool trace) {
+                  bool trace,
+                  double top = -1e300,
+                  double top_limit = -1e300) {
+  if (maxit < 0) {
+    // The log-likelihood alone
+    const QPD2EvalPack k = eval_qpd2_model(par_init, y, size, X, Z_s, offset, model_code, link_code, link_s_code,
+                                           link_r_code, tau, 0, false);
+    return List::create(_["valid"] = k.valid, _["par"] = par_init, _["ll"] = k.ll, _["iterations"] = 0,
+                        _["convergence"] = static_cast<int>(k.valid ? ltr::MAXIT : ltr::BADSTART));
+  }
   // Without iterations the designs keep their units: next to a wall of the domain the rounding of rescaled
   // parameters can move the point to the other side
   auto unit = [maxit](const arma::mat& M) {
@@ -627,6 +627,8 @@ List qpd2_fit_cpp(const arma::vec& par_init,
   opt.flat_tol = 100.0 * gradtol;
   opt.walls = qpd2_has_walls(model_code, link_s_code, link_r_code);
   opt.trace = trace;
+  opt.top = top;
+  opt.top_limit = top_limit;
   // Bounds of the predictors as rows on the parameter vector
   const arma::uword m = X.n_rows, px = X.n_cols, npar = scale.n_elem;
   const bool has_s = model_code == 1 || model_code == 3, has_r = model_code >= 2;
@@ -652,6 +654,10 @@ List qpd2_fit_cpp(const arma::vec& par_init,
     B.hi[B.C.n_rows - 1] = hi;
   }
   ltr::Fit f = ltr::maximize(obj, par_init % scale, opt, static_cast<int>(m), B);
+  if (f.code == ltr::BELOW) {
+    return List::create(_["valid"] = false, _["below"] = true, _["par"] = f.par / scale, _["ll"] = f.ev.ll,
+                        _["iterations"] = f.iter, _["convergence"] = static_cast<int>(ltr::STALL));
+  }
   ltr::check_supremum(f);
 
   // Final evaluation with the original designs (and the exact expected Fisher matrix when needed)
@@ -704,6 +710,67 @@ List qpd2_fit_cpp(const arma::vec& par_init,
     _["affected"] = arma::conv_to<std::vector<int>>::from(affected),
     _["dropped"] = arma::conv_to<std::vector<int>>::from(dropped)
   );
+}
+
+// Log-likelihood of the QPD-II for r between 0 and its lower limit, at the coefficients v of the mean and of s. The limit
+// is that of the domain, min(p, q) + size * s + (size - 1) * r > 0 in every row, up to a relative slack. Element k of the
+// component ll has r = (1 - 2^-h[k]) * limit, and rows have the weights `count`. ok is FALSE where the limit is not usable.
+// [[Rcpp::export]]
+List qpd2_face_cpp(const arma::vec& v,
+                   const arma::ivec& y,
+                   const arma::ivec& size,
+                   const arma::vec& count,
+                   const arma::mat& X,
+                   const arma::mat& Z_s,
+                   const arma::vec& offset,
+                   int link_code,
+                   int link_s_code,
+                   double tau,
+                   const arma::vec& h,
+                   double slack) {
+  const arma::uword m = y.n_elem, px = X.n_cols;
+  const double eps = std::numeric_limits<double>::epsilon();
+  const arma::vec eta1 = X * v.head(px) + offset, eta2 = Z_s * v.subvec(px, px + Z_s.n_cols - 1);
+  arma::vec p(m), s(m);
+  double top = arma::datum::inf, least = arma::datum::inf, total = 0.0;
+  bool ok = true;
+  for (arma::uword i = 0; i < m; ++i) {
+    const LinkEval le = eval_mean_link(eta1[i], link_code);
+    const double n = size[i], low = std::min(le.p, le.q);
+    p[i] = le.p;
+    if (link_s_code == 2) {
+      s[i] = eta2[i];
+    } else if (link_s_code == 3) {
+      s[i] = std::exp(eta2[i]);
+    } else {
+      const double unit = (link_s_code == 1) ? le.p * le.q :
+        low * std::exp(-std::log1p(std::exp(-tau * std::fabs(std::log(le.q) - std::log(le.p)))) / tau);
+      // s is kept inside the domain where the slack is lost in its rounding
+      const double at = (le.q < 1e-6) ? le.q : std::min(low, 1.0 - le.p);
+      s[i] = std::max(unit / n * (std::exp(eta2[i]) - 1.0), -(at / n) * (1.0 - 2.0 * eps));
+    }
+    top = std::min(top, (low + n * s[i]) / (n - 1.0));
+    least = std::min(least, low);
+    total += low;
+    ok = ok && n * s[i] > -low;
+  }
+  const double gap = std::max(slack * least / arma::max(size), 1e-13 * top);
+  // Beyond 2e3 the log-likelihood on the face is constant up to terms of order 1 / r
+  ok = ok && std::isfinite(top) && top > 2.0 * gap && top < 2e3;
+  arma::vec ll(h.n_elem);
+  ll.fill(-arma::datum::inf);
+  if (ok) {
+    for (arma::uword k = 0; k < h.n_elem; ++k) {
+      const double r = (1.0 - std::exp2(-h[k])) * (gap - top);
+      double sum = 0.0;
+      // Laws that rounding takes out of the domain give NaN and are discarded
+      for (arma::uword i = 0; i < m && std::isfinite(sum); ++i) {
+        sum += count[i] * qpd2_logpmf_scalar(y[i], size[i], p[i], s[i], r, true);
+      }
+      if (std::isfinite(sum)) ll[k] = sum;
+    }
+  }
+  return List::create(_["ok"] = ok, _["r"] = gap - top, _["mean.low"] = total / m, _["ll"] = ll);
 }
 
 // Case-weight local influence (Cook, 1986) for the bounded models

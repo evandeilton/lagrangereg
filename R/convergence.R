@@ -178,15 +178,31 @@ face_solution <- function(fit, run, walls) {
   fit
 }
 
-# Largest value among the fits with a verified maximum, codes 0 and 5
+# Largest values among the fits with a verified maximum, codes 0 and 5, and among those at a limit, code 7
 verified <- function(fits) {
-  ok <- vapply(fits, function(f) f$convergence %in% c(0L, 5L), NA)
-  max(-Inf, vapply(fits[ok], `[[`, 0, "ll"))
+  fits <- Filter(function(f) isTRUE(f$valid), fits)
+  top <- function(codes) max(-Inf, vapply(Filter(function(f) f$convergence %in% codes, fits), `[[`, 0, "ll"))
+  c(top(c(0L, 5L)), top(7L))
+}
+
+# Maxima that stop the other runs of the same search. Runs to a limit have the same supremum and different ends, and a
+# larger model starts from the best of these ends: such a run stops no other.
+regular <- function(fits) c(verified(fits)[1L], -Inf)
+
+# Fits from all starts, where each run knows the regular maxima of the ones before it
+run_all <- function(starts, run, ...) {
+  fits <- list()
+  for (s in starts) {
+    f <- run(s, ..., known = regular(fits))
+    if (isTRUE(f$valid)) fits <- c(fits, list(f))
+  }
+  fits
 }
 
 # Best fit over the starting values, never below the exact nested solutions.
 # starts: parameter vectors in the interior; nested: optima of the submodels written as parameter
-# vectors of this model; run(par, maxit) calls the engine, and maxit = 0 only evaluates.
+# vectors of this model; run(par, maxit) calls the engine; maxit = 0 only evaluates, and maxit = -1 only the
+# log-likelihood.
 # With screen > 0 every start gets that many iterations, and only the three best distinct points
 # that have not converged are continued.
 # quick, for expensive likelihoods: starts whose submodel (attribute "base", its log-likelihood) is
@@ -207,7 +223,7 @@ best_fit <- function(starts, nested, run, screen = 0L, quick = FALSE, onward = N
     starts <- starts[!known | base >= max(base) - 5.0]
     keep <- vapply(starts, function(s) isTRUE(attr(s, "keep")), NA)
     at0 <- vapply(starts, function(s) {
-      f <- run(s, maxit = 0L)
+      f <- run(s, maxit = -1L)
       if (isTRUE(f$valid)) f$ll else -Inf
     }, 0)
     fits <- list()
@@ -220,7 +236,7 @@ best_fit <- function(starts, nested, run, screen = 0L, quick = FALSE, onward = N
       agreed <- length(val) > 1L && max(val) >= max(ll, -Inf) - 1e-6 && sum(done & val > max(val) - 1e-6) >= 2L
     }
   } else if (screen > 0L && length(starts) > 3L) {
-    fits <- Filter(function(f) isTRUE(f$valid), lapply(starts, run, maxit = screen))
+    fits <- run_all(starts, run, maxit = screen)
     fits <- fits[order(-vapply(fits, `[[`, 0, "ll"))]
     open <- vapply(fits, function(f) f$convergence %in% c(1L, 3L), NA)
     seen <- numeric(0)
@@ -228,8 +244,10 @@ best_fit <- function(starts, nested, run, screen = 0L, quick = FALSE, onward = N
       if (length(seen) == 3L) break
       if (any(abs(seen - fits[[k]]$ll) < 1e-6)) next
       seen <- c(seen, fits[[k]]$ll)
-      fits[[k]] <- run(as.vector(fits[[k]]$par), warm = TRUE, known = verified(fits))
+      fits[[k]] <- run(as.vector(fits[[k]]$par), warm = TRUE, known = regular(fits))
     }
+    # A run that ends below a known maximum returns no solution
+    fits <- Filter(function(f) isTRUE(f$valid), fits)
     # An unfinished screening run is not a solution, unless it is all there is
     if (length(fits) > 1L) {
       done <- vapply(fits, function(f) f$convergence != 1L, NA)
@@ -237,13 +255,13 @@ best_fit <- function(starts, nested, run, screen = 0L, quick = FALSE, onward = N
       fits <- fits[done]
     }
   } else {
-    fits <- lapply(starts, run)
+    fits <- run_all(starts, run)
   }
   if (length(nested)) {
     top <- function(fits) max(-Inf, vapply(fits, function(f) if (isTRUE(f$valid)) f$ll else -Inf, 0))
     for (k in order(-ll)) {
       if (ll[k] <= top(fits) + 1e-9) break
-      fits <- c(fits, list(run(nested[[k]])))
+      fits <- c(fits, list(run(nested[[k]], known = regular(fits))))
       if (ll[k] > top(fits) + 1e-9) {
         # The nested solution itself is the best point known
         fits <- c(fits, list(at_nested(at[[k]], fits, attr(nested[[k]], "wall"))))
@@ -257,7 +275,7 @@ best_fit <- function(starts, nested, run, screen = 0L, quick = FALSE, onward = N
   if (!is.null(onward)) {
     spent <- max(20L, sum(vapply(fits, function(f) as.integer(f$iterations), 0L)))
     for (k in if (quick) 1L else 1:3) {
-      more <- if (quick) lapply(onward(best), run, maxit = spent) else lapply(onward(best), run, known = verified(list(best)))
+      more <- if (quick) lapply(onward(best), run, maxit = spent) else lapply(onward(best), run, known = regular(list(best)))
       more <- Filter(function(f) isTRUE(f$valid), more)
       if (!length(more)) break
       f <- pick_fit(more)
@@ -287,7 +305,8 @@ move_fit <- function(f, par, run) {
 improve_fit <- function(fit, start, run, inside = identity) {
   at <- run(start, maxit = 0L)
   if (!isTRUE(at$valid)) return(fit)
-  f <- run(start)
+  # A run that cannot end above the fit stops
+  f <- run(start, known = rep(fit$ll, 2L))
   for (i in 1:4) {
     # The repeats recover small differences only: they do not reach a fit that is more than 1 above
     if (!isTRUE(f$valid) || !f$convergence %in% c(1L, 3L, 4L) || f$ll < fit$ll - 1.0) break

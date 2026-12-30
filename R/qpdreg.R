@@ -395,8 +395,8 @@ qpdreg <- function(formula,
     engine <- function(fam, z) {
       code <- switch(fam, Binomial = 0L, QBD2 = 1L, BetaBinomial = 2L, QPD2 = 3L)
       Z <- if (z) Z_s else one
-      # `known` concerns kinks of the likelihood, which these models do not have
-      function(par, maxit = control$maxit, warm = FALSE, known = -Inf) {
+      # known: maxima of other runs, as from verified(); a run that would end at or below them stops as not valid
+      function(par, maxit = control$maxit, warm = FALSE, known = c(-Inf, -Inf)) {
         qpd2_fit_cpp(
           par_init = par, y = y, size = size, X = X, Z_s = Z, offset = off,
           model_code = code, link_code = link_code,
@@ -404,7 +404,7 @@ qpdreg <- function(formula,
           tau = as.double(tau),
           maxit = maxit, reltol = control$reltol, gradtol = control$gradtol,
           compute_fisher = (control$vcov.type == "expected"),
-          trace = control$trace
+          trace = control$trace, top = known[1L], top_limit = known[2L]
         )
       }
     }
@@ -480,7 +480,7 @@ qpdreg <- function(formula,
       value <- function(a) {
         v <- point(a)
         if (is.null(v)) return(-Inf)
-        f <- run(v, maxit = 0L)
+        f <- run(v, maxit = -1L)
         if (isTRUE(f$valid) && is.finite(f$ll)) f$ll else -Inf
       }
       # Shifts: none, then a geometric grid up to 128 / mean(size)
@@ -526,26 +526,12 @@ qpdreg <- function(formula,
       Z <- Z[use, , drop = FALSE]
       off <- off[use]
       b <- seq_len(px)
-      # Laws at the coefficients v of p and s, with -r at its limit up to a small slack
-      law <- function(v, slack = 1e-9) {
-        eta <- as.vector(Z %*% v[px + seq_len(k)])
-        pr <- mean_prob(as.vector(X %*% v[b] + off), link)
-        low <- pmin(pr$p, pr$q)
-        s <- dispersion_s(eta, pr$p, pr$q, n, link.s, tau)
-        top <- min((low + n * s) / (n - 1.0))
-        gap <- max(slack * min(low) / max(n), 1e-13 * top)
-        # Beyond 2e3 the log-likelihood on the face is constant up to terms of order 1 / r
-        ok <- is.finite(top) && top > 2.0 * gap && top < 2e3 && all(n * s > -low)
-        list(p = pr$p, low = low, s = s, r = gap - top, ok = ok)
+      # Limit of r at the coefficients v of p and s, up to a small slack, and the log-likelihood at (1 - 2^-h) times it
+      law <- function(v, slack = 1e-9, h = numeric(0)) {
+        qpd2_face_cpp(v, y, n, count, X, Z, off, link_code, link_s_code, as.double(tau), h, slack)
       }
       # Negative log-likelihood on the face
-      loss <- function(v) {
-        l <- law(v)
-        if (!l$ok) return(1e10)
-        # Laws that rounding takes out of the domain give NaN and are discarded
-        ll <- suppressWarnings(sum(count * lagrangedist::dqpd2(y, n, l$p, l$s, l$r, log = TRUE)))
-        if (is.finite(ll)) -ll else 1e10
-      }
+      loss <- function(v) min(-law(v, h = Inf)$ll, 1e10)
       # Starts inside the domain: the two best local maxima over the coefficients in `path`, ordered by the level of
       # s, of the log-likelihood maximized over r. It has a narrow ridge along which the slack of the face decreases
       # as s increases, so r is searched on the geometric scale r = -(1 - 2^-h) * limit.
@@ -553,13 +539,7 @@ qpdreg <- function(formula,
         prof <- vapply(path, function(v) {
           l <- law(v)
           if (!l$ok) return(c(-Inf, 0.0))
-          value <- function(h) {
-            k <- length(h)
-            d <- suppressWarnings(lagrangedist::dqpd2(rep(y, k), rep(n, k), rep(l$p, k), rep(l$s, k),
-                                                      rep((1.0 - 2^-h) * l$r, each = length(y)), log = TRUE))
-            ll <- colSums(count * matrix(d, ncol = k))
-            ifelse(is.finite(ll), ll, -1e10)
-          }
+          value <- function(h) pmax(law(v, h = as.double(h))$ll, -1e10)
           h <- 0:16
           i <- which.max(value(h))
           o <- stats::optimize(value, h[c(max(i - 1L, 1L), min(i + 1L, 17L))], maximum = TRUE, tol = 0.02)
@@ -581,7 +561,7 @@ qpdreg <- function(formula,
       for (v in base) {
         # Geometric grid of size * s, as levels of the predictor of s
         ns <- 2^(-2:13)
-        level <- switch(link.s, identity = ns / mean(n), log = log(ns / mean(n)), log1p(ns / mean(law(v)$low)))
+        level <- switch(link.s, identity = ns / mean(n), log = log(ns / mean(n)), log1p(ns / law(v)$mean.low))
         at <- function(t) v + c(t[1L] * up_x, t[2L] * up)
         a <- level - mean(Z %*% v[px + seq_len(k)])
         val <- vapply(a, function(u) loss(at(c(0.0, u))), 0)

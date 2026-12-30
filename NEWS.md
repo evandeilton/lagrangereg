@@ -10,6 +10,8 @@
   fast for any number of trials.
 * `lrtest()` states that the test of `r = 0` is approximate for `link.s = "log"` with
   covariates in `formula.s`.
+* QPD2 fits take about half the time, and most LKD fits to counts of 1e6 or more take
+  seconds.
 
 # lagrangereg 0.1.1
 

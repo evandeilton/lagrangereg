@@ -514,3 +514,77 @@ test_that("a QPD-II maximum on a face has no standard errors, whatever the codin
   expect_true(all(is.na(diag(suppressWarnings(vcov(fit_g))))))
   expect_true(all(is.na(diag(suppressWarnings(vcov(fit_h))))))
 })
+
+# Zero-inflated NB1 data where a combination of two covariates separates a group of zeros
+sim_zinb1 <- function(seed) {
+  set.seed(seed)
+  n <- sample(25:100, 1)
+  x <- rnorm(n)
+  w <- rnorm(n)
+  z <- rbinom(n, 1, 0.5)
+  y <- rnbinom(n, 2, mu = exp(runif(1, 0, 1.5) + 0.4 * x - 0.3 * z))
+  y[runif(n) < plogis(runif(1, -2, 0.5) + 0.8 * w)] <- 0
+  data.frame(x, w, z, y)
+}
+
+test_that("fits to counts of 1e6 and more end with a valid code", {
+  for (m in c(1e6, 3e7)) {
+    # Closely spaced support changes at the maximum
+    set.seed(12)
+    x <- rnorm(100)
+    z <- rnorm(100)
+    y <- if (m == 3e7) rpois(100, m * exp(0.3 * x)) else m * rpois(100, 2 * exp(0.3 * x))
+    f <- expect_no_warning(lkdreg(y ~ x))
+    expect_true(f$convergence %in% c(0L, 4L, 5L, 6L, 7L))
+    expect_lt(f$iterations, 100L)
+    expect_gte(f$logLik, lkdreg(y ~ x, family = "GPD")$logLik - 1e-6)
+  }
+})
+
+test_that("the value alone is the log-likelihood of the full evaluation", {
+  set.seed(4)
+  n <- 30L
+  X <- cbind(1, rnorm(n))
+  y <- rpois(n, 3)
+  o <- rep(0, n)
+  count <- function(maxit) lagrangereg:::lkd_fit_cpp(c(1, 0.1, -0.2, 0.1, -1), y, X, X, o, 3L, 0L, -1L, maxit, 1e-10, 1e-8, FALSE)
+  zi <- function(maxit) lagrangereg:::zilkd_fit_cpp(c(1, 0.1, 0.2, 0.1, -1), c(-1, 0.2), y, X, X, X, o, 3L, 0L, -1L,
+                                                   maxit, 1e-10, 1e-8, 0L, FALSE)
+  size <- rep(12L, n)
+  b <- rbinom(n, 12, 0.4)
+  qpd <- function(maxit) lagrangereg:::qpd2_fit_cpp(c(0, 0.1, 0.5, 0.1, 0.02), b, size, X, X, o, 3L, 0L, 0L, 0L, 20, maxit,
+                                                   1e-10, 1e-8, FALSE, FALSE)
+  for (f in list(count, zi, qpd)) {
+    expect_true(is.finite(f(-1L)$ll))
+    expect_equal(f(-1L)$ll, f(0L)$ll, tolerance = 1e-13)
+  }
+  # Limit of r at which the QPD-II reaches the face, and the log-likelihood just inside it
+  v <- c(0, 0.1, 0.5, 0.1)
+  l <- lagrangereg:::qpd2_face_cpp(v, b, size, rep(1L, n), X, X, o, 0L, 0L, 20, 3, 0)
+  at <- lagrangereg:::qpd2_fit_cpp(c(v, (1 - 2^-3) * l$r), b, size, X, X, o, 3L, 0L, 0L, 0L, 20, 0L, 1e-10, 1e-8, FALSE, FALSE)
+  expect_true(l$ok)
+  expect_equal(as.vector(l$ll), at$ll, tolerance = 1e-10)
+})
+
+test_that("a run that cannot end above a known maximum stops", {
+  d <- sim_zinb1(18006)
+  X <- cbind(1, d$x)
+  o <- rep(0, nrow(d))
+  run <- function(...) lagrangereg:::lkd_fit_cpp(c(0.5, 0, 0.5), d$y, X, X[, 1, drop = FALSE], o, 2L, 0L, -1L, 500L, 1e-10, 1e-8,
+                                                FALSE, ...)
+  f <- run()
+  expect_true(f$valid)
+  expect_false(run(known = f$ll)$valid)
+  expect_equal(run(known = f$ll - 0.1)$ll, f$ll, tolerance = 1e-12)
+})
+
+test_that("LKD fits without a constant in both submodels reach their overdispersed maxima", {
+  best <- c("111" = -98.53403, "136" = -84.60860)
+  for (seed in names(best)) {
+    set.seed(as.integer(seed))
+    x <- rnorm(40)
+    z <- runif(40, -1, 1)
+    y <- rnbinom(40, mu = exp(1 + 0.5 * x), size = 1.2)
+    expect_gt(lkdreg(y ~ 0 + x, ~ 0 + z)$logLik, best[[seed]] - 1e-3)
+  }
+})
