@@ -1,0 +1,101 @@
+quiet <- function(expr) suppressWarnings(expr)
+
+# Counts with covariates of the mean (x), the dispersion (z) and the zero inflation (w)
+set.seed(3)
+n <- 150L
+d <- data.frame(x = rnorm(n), z = runif(n), w = rnorm(n), g = factor(rep(c("a", "b", "c"), 50)),
+                o = runif(n, -0.2, 0.2), n = rep(4:9, 25))
+d$y <- rnbinom(n, mu = exp(0.6 + 0.3 * d$x + d$o), size = 3)
+d$zi <- d$y * rbinom(n, 1, 0.75)
+d$k <- rbinom(n, d$n, rbeta(n, 3 * plogis(0.4 * d$x), 3 * plogis(-0.4 * d$x)))
+bounded <- function(...) quiet(qpdreg(cbind(k, n - k) ~ x, data = d, ...))
+
+# Fits, and the variables that each type of predict() needs
+cases <- list(
+  Poisson = list(fit = quiet(lkdreg(zi ~ x, ~ z, ~ w, data = d, family = "Poisson")),
+                 needs = list(link = "x", mu = "x", mean = "x", response = c("x", "w"), dispersion = NULL,
+                              shape = NULL, zero = "w")),
+  GPD = list(fit = quiet(lkdreg(zi ~ splines::ns(x, 3), ~ z, ~ w, data = d, family = "GPD")),
+             needs = list(link = "x", nominal = "x", mean = c("x", "z"), response = c("x", "z", "w"),
+                          dispersion = "z", shape = NULL, zero = "w")),
+  full = list(fit = quiet(lkdreg(y ~ poly(x, 2), ~ z, data = d, family = "GPD", regime = "full")),
+              needs = list(mu = "x", mean = c("x", "z"), response = c("x", "z"), dispersion = "z", zero = NULL)),
+  NB1 = list(fit = quiet(lkdreg(y ~ x + offset(o), ~ g, data = d, family = "NB1")),
+             needs = list(link = c("x", "o"), mean = c("x", "o"), response = c("x", "o"), dispersion = "g",
+                          shape = "g")),
+  capped = list(fit = quiet(lkdreg(pmin(y, 7) ~ x, ~ z, data = d, family = "NB1", t.cap = 7L)),
+                needs = list(mu = "x", mean = c("x", "z"), response = c("x", "z"))),
+  LKD = list(fit = quiet(lkdreg(y ~ x, ~ z, data = d)),
+             needs = list(mu = "x", mean = c("x", "z"), dispersion = "z", shape = NULL)),
+  Binomial = list(fit = bounded(family = "Binomial"),
+                  needs = list(prob = "x", response = c("x", "k", "n"), dispersion = NULL, shape = NULL)),
+  BetaBinomial = list(fit = bounded(family = "BetaBinomial"),
+                      needs = list(prob = "x", link = "x", dispersion = NULL, shape = NULL)),
+  softmin = list(fit = bounded(formula.s = ~ z),
+                 needs = list(prob = "x", link = "x", response = c("x", "k", "n"), mean = c("x", "k", "n"),
+                              dispersion = c("x", "z", "k", "n"), shape = NULL)),
+  identity = list(fit = bounded(formula.s = ~ z, link.s = "identity"),
+                  needs = list(prob = "x", mu = c("x", "k", "n"), dispersion = "z")),
+  QPD2 = list(fit = bounded(family = "QPD2", formula.s = ~ g, link.s = "log"),
+              needs = list(prob = "x", dispersion = "g", shape = NULL))
+)
+
+test_that("predict() needs the variables of the type only", {
+  new <- d[c(1:20, 141:150), ]
+  for (k in names(cases)) {
+    f <- cases[[k]]$fit
+    for (type in names(cases[[k]]$needs)) {
+      vars <- cases[[k]]$needs[[type]]
+      info <- paste(k, type)
+      all <- predict(f, new, type = type)
+      expect_length(all, 30L)
+      expect_identical(predict(f, new[vars], type = type), all, info = info)
+      # A missing value in another variable has no effect, and one in a needed variable gives NA there
+      other <- new
+      other[2L, setdiff(names(new), vars)] <- NA
+      expect_identical(predict(f, other, type = type), all, info = info)
+      expect_identical(predict(f, other, type = type, na.action = na.omit), all, info = info)
+      expect_identical(predict(f, other, type = type, na.action = na.fail), all, info = info)
+      for (v in vars) {
+        gone <- new
+        gone[3L, v] <- NA
+        expect_identical(which(is.na(predict(f, gone, type = type))), 3L, info = paste(info, v))
+        expect_equal(predict(f, gone, type = type, na.action = na.omit), all[-3L], tolerance = 1e-13,
+                     info = paste(info, v))
+        expect_error(predict(f, new[setdiff(names(new), v)], type = type),
+                     if (v %in% c("k", "n")) "number of trials is needed" else paste0("'", v, "'"),
+                     info = paste(info, v))
+      }
+    }
+  }
+})
+
+test_that("predict() ignores new levels and invalid counts that the type does not use", {
+  f <- cases$NB1$fit
+  new <- data.frame(x = 0:1, o = 0, g = "new")
+  expect_equal(predict(f, new), exp(coef(f)[["(Intercept)"]] + coef(f)[["x"]] * 0:1), tolerance = 1e-14)
+  expect_error(predict(f, new, type = "dispersion"), "new level")
+  b <- cases$softmin$fit
+  expect_identical(predict(b, data.frame(x = 0, k = 3, n = 1.5), type = "prob"),
+                   predict(b, data.frame(x = 0), type = "prob"))
+  expect_equal(predict(b, data.frame(x = 0), size = 7), 7 * predict(b, data.frame(x = 0), type = "prob"))
+  # The argument `offset` of the fit is needed for the mean submodel only
+  h <- quiet(lkdreg(y ~ x, ~ z, data = d, family = "GPD", offset = o))
+  expect_length(predict(h, data.frame(z = 0:1), type = "dispersion"), 2L)
+  expect_error(predict(h, data.frame(x = 0:1), type = "mu"), "supply its values")
+  # Scores use the whole distribution
+  expect_error(scoring.rules(f, d[c("x", "o", "y")]), "'g'")
+  expect_error(scoring.rules(b, d[c("x", "k", "n")]), "'z'")
+})
+
+test_that("the mean of an NB1 at its Poisson limit depends on the dispersion submodel", {
+  set.seed(11)
+  u <- data.frame(x = rnorm(80), z = runif(80, 0.5, 1.5))
+  u$y <- lagrangedist::rlkd(80, 3, 0.5, 0, truncate = TRUE)
+  f <- quiet(lkdreg(y ~ x, ~ 0 + z, data = u, family = "NB1"))
+  expect_true(f$at.bound && all(f$phi == 1))
+  expect_error(predict(f, u["x"]), "'z'")
+  expect_warning(m <- predict(f, data.frame(x = 0, z = c(1, -1))), "diverges")
+  expect_identical(is.na(m), c(FALSE, TRUE))
+  expect_length(predict(f, u["x"], type = "mu"), 80L)
+})

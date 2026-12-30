@@ -90,12 +90,20 @@
 #' For new data:
 #' \itemize{
 #'   \item Each submodel is evaluated with its own formula and with the factor
-#'     levels, contrasts and data-dependent bases of the fit. `newdata` should hold the
-#'     variables of all submodels, because some types evaluate submodels on which their
-#'     value does not depend. A factor may have only some of the levels, in any order; a
-#'     new level is an error.
+#'     levels, contrasts and data-dependent bases of the fit. A factor may have only some
+#'     of the levels, in any order; a new level is an error.
+#'   \item Only the submodels on which `type` depends are evaluated, and `newdata` needs
+#'     their variables only. For [lkdreg()] models, `"mu"`, `"nominal"` and `"link"` use the
+#'     mean submodel, `"dispersion"` the dispersion submodel and `"zero"` the zero-inflation
+#'     submodel. `"shape"` uses the dispersion submodel for the NB1 and none for the
+#'     other families. `"mean"` uses the mean submodel and, for the GPD, the LKD, an NB1
+#'     with `t.cap` and an NB1 at its Poisson limit (see below), the dispersion submodel;
+#'     `"response"` uses the zero-inflation submodel as well. For [qpdreg()] models,
+#'     `"prob"`, `"link"`, `"response"`, `"mean"`, `"mu"` and `"nominal"` use the mean
+#'     submodel, `"dispersion"` the submodel of \eqn{s}{s} and, with the links `"softmin"`
+#'     and `"poly"`, that of the mean, and `"shape"` none.
 #'   \item With `na.action = na.omit`, `predict()` leaves out the rows with a missing
-#'     value in the model frame of any submodel, which includes the `NaN` of a
+#'     value in the model frame of a submodel that `type` uses, which includes the `NaN` of a
 #'     transformation such as `log(x)`, or, where `type` depends on it, a missing
 #'     number of trials. With `na.action = na.fail` such rows are an error. With
 #'     `na.pass` or `na.exclude`, as by default, they are kept, with `NA` where the
@@ -353,11 +361,12 @@ predict.lagrangereg <- function(object, newdata = NULL,
     stop("`offset` and `size` apply to `newdata` only.", call. = FALSE)
   }
   # With na.exclude, the values of the fitted rows are padded with NA for the removed rows. For new data
-  # `na.action` applies to the rows with missing predictors or, where the value depends on it, number of trials
+  # `na.action` applies to the rows with missing predictors of the submodels used or, where the value depends
+  # on it, number of trials
   pad <- function(v, size = NULL) {
     if (is.null(newdata)) return(stats::napredict(object$na.action, v))
     if (is.null(dots$na.action)) return(v)
-    absent <- missing_predictors(object, newdata)
+    absent <- missing_predictors(list(design = object$design[intersect(use, names(object$design))]), newdata)
     if (!is.null(size)) absent <- absent | is.na(size)
     v[kept_rows(absent, dots$na.action)]
   }
@@ -371,17 +380,16 @@ predict.lagrangereg <- function(object, newdata = NULL,
   if (!is.null(size) && !bounded) {
     stop("`size` applies to qpdreg() models only.", call. = FALSE)
   }
+  use <- used_parts(object, type)
   if (!bounded) {
-    law <- count_law(object, newdata, offset, mean = !type %in% c("dispersion", "shape", "zero"),
-                     moments = type %in% c("response", "mean"))
+    law <- count_law(object, newdata, offset, use, moments = type %in% c("response", "mean"))
     return(pad(switch(type,
       response = law$mean, mean = law$count.mean, mu = , nominal = law$mu,
       dispersion = law$phi, shape = law$beta, zero = law$pi, link = law$eta
     )))
   }
-  scaled <- object$family %in% c("QBD2", "QPD2") && object$link.s %in% c("softmin", "poly")
-  law <- bounded_law(object, newdata, offset, size, mean = type != "shape" && (type != "dispersion" || scaled))
-  by_size <- type %in% c("response", "mean", "mu", "nominal") || (type == "dispersion" && scaled)
+  law <- bounded_law(object, newdata, offset, size, use)
+  by_size <- "size" %in% use
   if (by_size) need_size(law)
   pad(switch(type,
     response = , mean = , mu = , nominal = law$size * law$p,

@@ -76,10 +76,44 @@ uses_truncation <- function(family, regime, t.cap, phi, beta) {
   lkd_truncated_cpp(phi, rep_len(beta, length(phi))) %in% TRUE
 }
 
+# TRUE for an NB1 fit at its Poisson limit, where the dispersion of new data is a limit too
+at_poisson_limit <- function(object) {
+  object$family == "NB1" && isTRUE(object$at.bound) && all(object$phi == 1.0)
+}
+
+# Parts of the model that a type of predict() depends on: the submodels "mean", "dispersion" and "zero",
+# and "size" for the number of trials
+used_parts <- function(object, type) {
+  if (object$model.type == "bounded") {
+    has_s <- object$family %in% c("QBD2", "QPD2")
+    return(switch(type,
+      prob = , link = "mean",
+      response = , mean = , mu = , nominal = c("mean", "size"),
+      dispersion = if (has_s) c("dispersion", if (object$link.s %in% c("softmin", "poly")) c("mean", "size")),
+      shape = NULL
+    ))
+  }
+  # E(C) depends on phi where the law can be truncated, or undefined for some phi; otherwise it is mu
+  by_phi <- object$family %in% c("GPD", "LKD") || (object$family == "NB1" && !is.null(object$t.cap)) ||
+    at_poisson_limit(object)
+  count <- c("mean", if (by_phi) "dispersion")
+  zero <- if (isTRUE(object$zero.inflated)) "zero"
+  switch(type,
+    link = , mu = , nominal = "mean",
+    mean = count, response = c(count, zero),
+    dispersion = if (object$family != "Poisson") "dispersion",
+    shape = if (object$family == "NB1") "dispersion",
+    zero = zero
+  )
+}
+
 # Fitted count distributions, or those of new data: parameters, end of the support (NA when it is
 # not truncated), and mean and variance of the counts and of the response with zero inflation.
-# `mean = FALSE` leaves out what depends on the mean submodel, and `moments = FALSE` the mean and variance.
-count_law <- function(object, newdata = NULL, offset = NULL, mean = TRUE, moments = mean) {
+# For new data only the submodels in `use` are evaluated, and the values that depend on the others have no
+# meaning. `moments = FALSE` leaves out the mean and variance.
+count_law <- function(object, newdata = NULL, offset = NULL, use = c("mean", "dispersion", "zero"),
+                      moments = TRUE) {
+  mean <- is.null(newdata) || "mean" %in% use
   zi <- isTRUE(object$zero.inflated)
   if (is.null(newdata)) {
     n <- length(object$y)
@@ -91,22 +125,25 @@ count_law <- function(object, newdata = NULL, offset = NULL, mean = TRUE, moment
   } else {
     check_newdata(newdata)
     n <- nrow(newdata)
-    eta.phi <- if (object$family != "Poisson") {
+    # Without its submodel the dispersion is that of a Poisson, whose mean is mu as well
+    family <- if ("dispersion" %in% use) object$family else "Poisson"
+    eta.phi <- if (family != "Poisson") {
       Z <- new_design(object$design$dispersion, newdata)$matrix
       as.vector(Z %*% object$coefficients$dispersion)
     }
     # An NB1 at its Poisson limit: every predictor other than 0 goes to -Inf or Inf
-    if (object$family == "NB1" && isTRUE(object$at.bound) && all(object$phi == 1.0)) {
+    if (family == "NB1" && at_poisson_limit(object)) {
       eta.phi <- ifelse(eta.phi == 0.0, 0.0, Inf * sign(eta.phi))
       if (moments && any(eta.phi > 0.0, na.rm = TRUE)) {
         warning("Some rows of `newdata` have a dispersion that diverges at the Poisson limit of the fit; ",
                 "their mean, variance and scores are NA.", call. = FALSE)
       }
     }
-    disp <- count_dispersion(object$family, eta.phi, unname(object$coefficients$shape), n)
+    disp <- count_dispersion(family, eta.phi, unname(object$coefficients$shape), n)
     phi <- disp$phi
     beta <- rep_len(if (object$family == "LKD") object$beta else disp$beta, n)
     eta <- if (mean) new_mean_predictor(object, newdata, offset)
+    zi <- zi && "zero" %in% use
     eta.pi <- if (zi) as.vector(new_design(object$design$zero, newdata)$matrix %*% object$coefficients$zero)
   }
   if (!zi) eta.pi <- rep(-Inf, n)
@@ -171,8 +208,9 @@ softmin_scale <- function(p, q, size, link.s, tau) {
 }
 
 # Fitted distributions of the bounded models, or those of new data. `size` is NA for new rows whose
-# number of trials is unknown.
-bounded_law <- function(object, newdata = NULL, offset = NULL, size = NULL, mean = TRUE) {
+# number of trials is unknown. For new data only the parts in `use` are evaluated.
+bounded_law <- function(object, newdata = NULL, offset = NULL, size = NULL,
+                        use = c("mean", "dispersion", "size")) {
   if (is.null(newdata)) {
     prob <- mean_prob(object$linear.predictors, object$link)
     return(list(n = length(object$y), eta = object$linear.predictors, p = prob$p, q = prob$q,
@@ -181,7 +219,8 @@ bounded_law <- function(object, newdata = NULL, offset = NULL, size = NULL, mean
   check_newdata(newdata)
   n <- nrow(newdata)
   if (is.null(size)) {
-    resp <- new_response(object, newdata)
+    # s is 0 in rows known to have no trials, for every link
+    resp <- if (any(c("size", "dispersion") %in% use)) new_response(object, newdata)
     size <- if (is.null(resp)) rep(NA_real_, n) else as.vector(resp[, 1L] + resp[, 2L])
     known <- !is.null(resp)
   } else {
@@ -198,17 +237,15 @@ bounded_law <- function(object, newdata = NULL, offset = NULL, size = NULL, mean
   } else {
     unname(k)
   }, n)
-  if (mean) {
+  if ("mean" %in% use) {
     out$eta <- new_mean_predictor(object, newdata, offset)
     prob <- mean_prob(out$eta, object$link)
     out$p <- prob$p
     out$q <- prob$q
   }
-  has_s <- object$family %in% c("QBD2", "QPD2")
-  scaled <- has_s && object$link.s %in% c("softmin", "poly")
-  if (!has_s) {
+  if (!object$family %in% c("QBD2", "QPD2")) {
     out$s <- rep(0.0, n)
-  } else if (mean || !scaled) {
+  } else if ("dispersion" %in% use) {
     eta.s <- as.vector(new_design(object$design$dispersion, newdata)$matrix %*% object$coefficients$dispersion)
     out$s <- dispersion_s(eta.s, out$p, out$q, size, object$link.s, object$tau)
   }
