@@ -158,9 +158,10 @@ observation that is not truncated, and the sum
 For new data:
 \itemize{
 \item Each submodel is evaluated with its own formula and with the factor
-levels, contrasts and data-dependent bases of the fit, so \code{newdata} needs
-only the variables of the submodels that \code{type} uses. A factor may have
-only some of the levels, in any order; a new level is an error.
+levels, contrasts and data-dependent bases of the fit. \code{newdata} should hold the
+variables of all submodels, because some types evaluate submodels on which their
+value does not depend. A factor may have only some of the levels, in any order; a
+new level is an error.
 \item With \code{na.action = na.omit}, \code{predict()} leaves out the rows with a missing
 value in the model frame of any submodel, which includes the \code{NaN} of a
 transformation such as \code{log(x)}, or, where \code{type} depends on it, a missing

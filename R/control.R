@@ -3,11 +3,14 @@
 #' Sets the convergence tolerances, the covariance matrix and the trace of
 #' [lkdreg()] and [qpdreg()].
 #'
-#' @param maxit Maximum number of Newton iterations from each starting value
-#'   (default `500L`); a whole number, at least 1.
+#' @param maxit Maximum number of Newton iterations of a full run from a starting
+#'   value (default `500L`); a whole number, at least 1. The short runs that rank the
+#'   starting values and some runs that continue a solution have limits of their own, so
+#'   the component `iterations` of a fit can be larger than a small `maxit`.
 #' @param reltol Convergence tolerance on the log-likelihood scale (default
 #'   `1e-10`). Iterations stop when the predicted gain, half the squared Newton
-#'   decrement, is below `10 * reltol`.
+#'   decrement, is below `10 * reltol`, or below `100 * reltol` up to rounding when no
+#'   step gives further progress.
 #' @param gradtol Score tolerance along directions without curvature (default
 #'   `1e-8`). Such a direction counts as flat when its score, in units of the
 #'   square root of the information, is below `100 * gradtol`.
@@ -27,7 +30,9 @@
 #' (text).
 #' \describe{
 #'   \item{0}{Interior maximum: positive definite information and negligible
-#'     predicted gain. Standard errors are available for all parameters.}
+#'     predicted gain. Standard errors are available for all parameters. In a truncated
+#'     fit of [lkdreg()] they use the curvature of the smooth piece of the log-likelihood
+#'     that holds the maximum, without the kinks next to it.}
 #'   \item{1}{Iteration limit reached. Not a maximum.}
 #'   \item{2}{Inadmissible starting value. When no start is admissible the fitting
 #'     function stops with an error.}

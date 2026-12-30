@@ -142,7 +142,7 @@
 #' In the truncated regime, support changes separate many local maxima in small
 #' samples. For total counts up to 1000, the search continues from the best point
 #' with starts one standard error away along the least determined direction and, for
-#' LKD, further towards \eqn{\beta = 1}{beta = 1}. For larger totals it continues
+#' LKD, further toward \eqn{\beta = 1}{beta = 1}. For larger totals it continues
 #' only from a maximum at a support change, for at most twice the iterations already
 #' used. This does not imply that the global maximum is found.
 #'
@@ -211,6 +211,22 @@
 #' precision. The log-likelihood is continuous where a count enters the support,
 #' with a kink for \eqn{\beta > 0}{beta > 0} and, at \eqn{\beta = 0}{beta = 0},
 #' for \eqn{m = 2}{m = 2}.
+#'
+#' ## Limitations
+#' The search does not guarantee the global maximum. A higher local maximum is missed
+#' mostly in small samples in the truncated regime, with zero inflation and several
+#' covariates, with `t.cap`, and in NB1 models whose dispersion submodel has no constant.
+#' In such data the solution can also change with the order of the rows or with a shift of
+#' a covariate. A second fit with the covariates centered is a useful check.
+#'
+#' In the truncated regime the log-likelihood has a kink wherever a count enters the
+#' support. The standard errors come from the smooth piece that holds the maximum. When
+#' many observations are truncated, the log-likelihood over a distance of one standard
+#' error can fall faster than this curvature says, mostly for `eta.beta`, and the
+#' intervals from [stats::confint()] are then approximate.
+#'
+#' The time grows with the size of the counts, and is longer when the dispersion submodel
+#' has no constant. Counts near 1e9 are not practical.
 #'
 #' ## Data
 #' The response must hold non-negative integers, up to a relative rounding error

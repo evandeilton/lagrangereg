@@ -37,10 +37,10 @@
   most extreme covariate value with a positive count, where zeros share it. Values of a covariate that differ only
   by rounding count as one value in the starts of `lkdreg()` and `qpdreg()`.
 * `qpdreg(link.s = "log")` accepts a `formula.s` without a constant, as in `~ 0 + x`.
-* `qpdreg()` with `link.s = "softmin"` or `"poly"`: towards the lower limit of `s`, where the slack
+* `qpdreg()` with `link.s = "softmin"` or `"poly"`: toward the lower limit of `s`, where the slack
   `min(p, q) + size * s` is lost in the rounding of `s`, the log-likelihood, the score and the Hessian are
-  computed from the slack itself, written as a sum of positive terms. Rows are no longer left out of the
-  domain by rounding there.
+  computed from the slack itself, written as a sum of positive terms, so that rounding leaves no row out of
+  the domain.
 * `lkdreg(regime = "full")`: a point on the boundary `phi (1 - beta) = 1` is recognized up to the rounding error of
   the dispersion predictor. With a dispersion covariate far from its origin, such as a year or a date, solutions on
   this boundary are kept and have finite fitted means.
@@ -67,5 +67,6 @@
 * The methods accept the standard arguments of the `lm` and `glm` methods, so that
   functions such as `car::linearHypothesis()` work; a misspelled argument and an
   invalid control value are errors.
+* The vignette `lagrangereg` fits, compares and checks models for unbounded and bounded counts.
 * `vcov()` gives the observed, expected (`qpdreg()`) or sandwich covariance
   matrix.

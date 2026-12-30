@@ -12,8 +12,9 @@ wormplot(object, seed = 123L, plot = TRUE, ...)
 \arguments{
 \item{object}{Fitted model of class \code{"lagrangereg"}.}
 
-\item{seed}{Seed of the randomization (default 123); \code{NULL} uses the current
-state of the random number generator.}
+\item{seed}{Seed of the randomization (default 123), passed to \code{\link[=set.seed]{set.seed()}}. The
+random number stream of the session then continues from this seed. \code{NULL} uses the
+current state of the generator, as is preferable inside a simulation.}
 
 \item{plot}{Logical; if \code{TRUE} (default), draws the plot.}
 

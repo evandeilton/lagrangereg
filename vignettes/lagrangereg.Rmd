@@ -1,0 +1,166 @@
+---
+title: "Regression for counts with lagrangereg"
+output: rmarkdown::html_vignette
+vignette: >
+  %\VignetteIndexEntry{Regression for counts with lagrangereg}
+  %\VignetteEngine{knitr::rmarkdown}
+  %\VignetteEncoding{UTF-8}
+---
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(collapse = TRUE, comment = "#>")
+has_aod <- requireNamespace("aod", quietly = TRUE)
+```
+
+This vignette fits regression models to unbounded and to bounded counts, compares nested
+models and shows how to read the convergence code of a fit. `lkdreg()` covers counts
+0, 1, 2, ... with the Poisson, generalized Poisson, negative binomial type 1 and
+Lagrangian Katz families. `qpdreg()` covers a number of successes out of a known number
+of trials with the binomial, beta-binomial, quasi-binomial type II and quasi-Polya type
+II families. The distributions are described by Consul and Famoye (2006).
+
+```{r}
+library(lagrangereg)
+```
+
+## Unbounded counts
+
+This section models the mean and the dispersion of a count. The data are simulated from a
+generalized Poisson distribution whose variance is 2.2 times the mean, with a covariate
+`age` and two groups.
+
+```{r}
+set.seed(2027)
+n <- 300
+d <- data.frame(age = round(runif(n, 20, 70)), group = gl(2, n / 2, labels = c("a", "b")))
+mu <- exp(0.4 + 0.02 * (d$age - 45) + 0.3 * (d$group == "b"))
+d$visits <- lagrangedist::rlkd(n, mu, phi = 2.2, beta = 0)
+```
+
+The mean has a log link in every family. The families differ in the dispersion and in the
+shape of the distribution, and the generalized Poisson and the negative binomial have one
+parameter more than the Poisson.
+
+```{r}
+f <- visits ~ age + group
+families <- c(Poisson = "Poisson", GPD = "GPD", NB1 = "NB1", LKD = "LKD")
+fits <- lapply(families, function(k) lkdreg(f, data = d, family = k))
+sapply(fits, function(m) c(logLik = m$logLik, df = m$df, AIC = AIC(m), code = m$convergence))
+```
+
+The coefficients of the mean are on the log scale, and `phi:(Intercept)` is the logarithm
+of the dispersion.
+
+```{r}
+summary(fits$GPD)
+```
+
+The argument `formula.phi` gives the dispersion its own covariates, and `formula.zi` adds a
+zero-inflation part in the same way. `lrtest()` compares nested models. Here it tests
+whether the dispersion differs between the groups.
+
+```{r}
+by_group <- lkdreg(f, ~ group, data = d, family = "GPD")
+lrtest(fits$GPD, by_group)
+```
+
+Some comparisons have no chi-square reference. The generalized Poisson is the Lagrangian
+Katz at `beta = 0`, where the score of `beta` is zero, so `lrtest()` returns `NA` with the
+reason. A parametric bootstrap is available for such pairs with
+`reference = "bootstrap"`; its conditions are in `?lrtest`.
+
+```{r}
+lrtest(fits$GPD, fits$LKD)
+```
+
+## Underdispersed counts
+
+This section shows what the parameters mean when the variance is below the mean. Below a
+bound of the dispersion the distribution is truncated to a finite support and
+renormalized. The parameter `mu` is then not exactly the mean, nor `phi * mu` the variance,
+and `fitted()` returns the mean of the fitted distribution.
+
+```{r}
+set.seed(11)
+y <- lagrangedist::rlkd(200, 3, 0.5, 0, truncate = TRUE)
+under <- lkdreg(y ~ 1, family = "GPD")
+c(mean = mean(y), variance = var(y), fitted = fitted(under)[[1]],
+  mu = predict(under, type = "mu")[[1]], phi = under$phi[[1]])
+under$truncated[[1]]
+```
+
+Each count that enters the support as the parameters change makes a kink in the
+log-likelihood. A maximum at a kink has code 5 and no standard errors. At a maximum
+between kinks the standard errors use the curvature of the smooth piece that holds it.
+
+## Bounded counts
+
+This section models a proportion of successes with extra-binomial variation. The data are
+the numbers of affected fetuses in litters of rabbits under four treatment groups (Paul,
+1982), from the package 'aod'.
+
+```{r, eval = has_aod}
+data("rabbits", package = "aod")
+g <- cbind(y, n - y) ~ group
+families <- c(Binomial = "Binomial", BetaBinomial = "BetaBinomial", QBD2 = "QBD2", QPD2 = "QPD2")
+litters <- lapply(families, function(k) qpdreg(g, data = rabbits, family = k))
+sapply(litters, function(m) c(logLik = m$logLik, df = m$df, AIC = AIC(m), code = m$convergence))
+```
+
+The mean of every family is the number of trials times a probability, which has a logit
+link by default. The quasi-binomial type II adds the dispersion `s`, which is zero in the
+binomial and can have covariates in `formula.s`.
+
+```{r, eval = has_aod}
+lrtest(litters$Binomial, litters$QBD2)
+new <- data.frame(group = factor(levels(rabbits$group), levels(rabbits$group)))
+predict(litters$QBD2, newdata = new, type = "prob")
+```
+
+The quasi-Polya type II adds one more parameter, `r`. With the default link of `s` the
+information of `s` and `r` can be nearly singular where the second one is zero, and the note
+of the test says that its p-value is approximate.
+
+```{r, eval = has_aod}
+lrtest(litters$QBD2, litters$QPD2)
+```
+
+## Reading and checking a fit
+
+This section describes the information that goes with the estimates. The component
+`convergence` is a code. Code 0 is an interior maximum, and the standard errors of all
+parameters are available. Codes 4 to 7 are solutions on a wall of the parameter space, at a
+support change, along a flat direction and at a limit, and some or all of their standard
+errors are `NA`. Codes 1 and 3 come with a warning and are not verified maxima. The full
+list is in `?lagrangereg.control`.
+
+```{r}
+fits$GPD$message
+fits$LKD$message
+```
+
+The Lagrangian Katz fit above has code 7 because its shape goes to the limit `beta = 0`,
+where it is the generalized Poisson fit. A code describes the solution locally. The search
+uses several starting values, but the log-likelihood can have more than one local maximum,
+mostly in small samples, and the global one is not guaranteed.
+
+Randomized quantile residuals are standard normal under the true model. The worm plot
+shows their deviation from the normal quantiles, and proper scoring rules compare models
+by their predictive distributions, with lower values for better ones.
+
+```{r, fig.width = 6, fig.height = 4, fig.alt = "Worm plot of the generalized Poisson fit"}
+wormplot(fits$GPD)
+```
+
+```{r}
+sapply(fits, function(m) scoring.rules(m)$mean.log.score)
+```
+
+## References
+
+Consul, P. C. and Famoye, F. (2006). *Lagrangian Probability Distributions*. Birkhauser,
+Boston. [doi:10.1007/0-8176-4477-6](https://doi.org/10.1007/0-8176-4477-6)
+
+Paul, S. R. (1982). Analysis of proportions of affected foetuses in teratological
+experiments. *Biometrics*, 38(2), 361-370.
+[doi:10.2307/2530450](https://doi.org/10.2307/2530450)

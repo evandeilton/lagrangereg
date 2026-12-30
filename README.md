@@ -84,6 +84,8 @@ wormplot(m1)
 scoring.rules(m1)$mean.log.score
 ```
 
+The vignette `vignette("lagrangereg")` goes through these steps with examples.
+
 ## References
 
 Consul, P. C. and Famoye, F. (2006). *Lagrangian Probability Distributions*.

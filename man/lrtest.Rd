@@ -29,7 +29,7 @@ The p-value is at least \code{1/(R + 1)}. Used with \code{reference = "bootstrap
 
 \item{seed}{Seed of the bootstrap, used as in \code{\link[stats:simulate]{stats::simulate()}}: \code{NULL} (default)
 continues the random number stream of the session; a value is passed to
-\code{\link[=set.seed]{set.seed()}}, and the state of the generator is restored afterwards.}
+\code{\link[=set.seed]{set.seed()}}, and the state of the generator is restored at the end.}
 }
 \value{
 A list of class \code{"lrtest.lagrangereg"} with components

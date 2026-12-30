@@ -240,6 +240,16 @@ that of its constant-mean submodel; a warning is given when that submodel
 cannot be fitted.
 }
 
+\subsection{Limitations}{
+
+The global maximum is not guaranteed, mostly for QPD-II models with covariates in
+\code{formula.s} or with \code{link.r = "log"}. The QPD-II takes longer to fit than the other
+families, because the faces of the admissible region are also searched. Its solution is
+often on a face or at a limit (codes 4, 6 and 7), where some or all standard errors are
+\code{NA}. Pearson residuals sum over the support of each row and are not available for
+numbers of trials near \code{.Machine$integer.max}.
+}
+
 \subsection{Data}{
 
 The response is a two-column matrix of non-negative integers, successes and

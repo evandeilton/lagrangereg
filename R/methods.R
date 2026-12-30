@@ -90,9 +90,10 @@
 #' For new data:
 #' \itemize{
 #'   \item Each submodel is evaluated with its own formula and with the factor
-#'     levels, contrasts and data-dependent bases of the fit, so `newdata` needs
-#'     only the variables of the submodels that `type` uses. A factor may have
-#'     only some of the levels, in any order; a new level is an error.
+#'     levels, contrasts and data-dependent bases of the fit. `newdata` should hold the
+#'     variables of all submodels, because some types evaluate submodels on which their
+#'     value does not depend. A factor may have only some of the levels, in any order; a
+#'     new level is an error.
 #'   \item With `na.action = na.omit`, `predict()` leaves out the rows with a missing
 #'     value in the model frame of any submodel, which includes the `NaN` of a
 #'     transformation such as `log(x)`, or, where `type` depends on it, a missing
@@ -563,7 +564,7 @@ residuals.lagrangereg <- function(object, type = c("quantile", "pearson", "respo
 #'   The p-value is at least `1/(R + 1)`. Used with `reference = "bootstrap"` only.
 #' @param seed Seed of the bootstrap, used as in [stats::simulate()]: `NULL` (default)
 #'   continues the random number stream of the session; a value is passed to
-#'   [set.seed()], and the state of the generator is restored afterwards.
+#'   [set.seed()], and the state of the generator is restored at the end.
 #'
 #' @return A list of class `"lrtest.lagrangereg"` with components
 #'   `null.family`, `alt.family`, `logLik.null`, `logLik.alt`, `statistic`,
@@ -1020,8 +1021,9 @@ complete_scores <- function(ok, names, score) {
 #' residuals.
 #'
 #' @param object Fitted model of class `"lagrangereg"`.
-#' @param seed Seed of the randomization (default 123); `NULL` uses the current
-#'   state of the random number generator.
+#' @param seed Seed of the randomization (default 123), passed to [set.seed()]. The
+#'   random number stream of the session then continues from this seed. `NULL` uses the
+#'   current state of the generator, as is preferable inside a simulation.
 #' @param plot Logical; if `TRUE` (default), draws the plot.
 #' @param ... Graphical parameters passed to [graphics::plot()]; `xlab`, `ylab`
 #'   and `main` are set by the function and cannot be given.
