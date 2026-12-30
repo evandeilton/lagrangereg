@@ -1,4 +1,4 @@
-# lagrangereg 0.1.0
+# lagrangereg 0.1.1
 
 * `lkdreg()`: Lagrangian Katz, generalized Poisson, NB1 and Poisson regression,
   with submodels for the mean and the dispersion, zero inflation and a

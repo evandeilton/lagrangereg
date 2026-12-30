@@ -1,6 +1,6 @@
 Package: lagrangereg
 Title: Regression Models Based on Lagrangian and Quasi-Probability Distributions
-Version: 0.1.0
+Version: 0.1.1
 Authors@R: c(person(given = "José Evandeilton",
                     family = "Lopes",
                     role = c("aut", "cre"),
@@ -26,14 +26,15 @@ Depends:
     R (>= 4.0.0)
 Imports:
     Rcpp,
-    lagrangedist (>= 0.1.0),
+    lagrangedist (>= 0.1.1),
     stats,
     graphics,
     utils
 LinkingTo:
     Rcpp,
     RcppArmadillo,
-    lagrangedist
+    lagrangedist (>= 0.1.1)
+SystemRequirements: C++17
 Suggests:
     AER,
     aod,
