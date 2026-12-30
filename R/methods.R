@@ -102,7 +102,8 @@
 #'     `"response"` uses the zero-inflation submodel as well. For [qpdreg()] models,
 #'     `"prob"`, `"link"`, `"response"`, `"mean"`, `"mu"` and `"nominal"` use the mean
 #'     submodel, `"dispersion"` the submodel of \eqn{s}{s} and, with the links `"softmin"`
-#'     and `"poly"`, that of the mean, and `"shape"` none.
+#'     and `"poly"`, that of the mean, and `"shape"` none. With every link, `"dispersion"`
+#'     is 0 in rows whose response in `newdata` has no trials.
 #'   \item With `na.action = na.omit`, `predict()` leaves out the rows with a missing
 #'     value in the model frame of a submodel that `type` uses, which includes the `NaN` of a
 #'     transformation such as `log(x)`, or, where `type` depends on it, a missing
@@ -1056,8 +1057,9 @@ complete_scores <- function(ok, names, score) {
 #'
 #' @param object Fitted model of class `"lagrangereg"`.
 #' @param seed Seed of the randomization (default 123), passed to [set.seed()]; the
-#'   state of the generator is restored at the end. `NULL` continues the random number
-#'   stream of the session.
+#'   state of the generator is restored at the end, with the exception given in
+#'   [residuals()][lagrangereg-methods]. `NULL` continues the random number stream of the
+#'   session.
 #' @param plot Logical; if `TRUE` (default), draws the plot.
 #' @param ... Graphical parameters passed to [graphics::plot()]; `xlab`, `ylab`
 #'   and `main` are set by the function and cannot be given.

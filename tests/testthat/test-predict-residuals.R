@@ -34,6 +34,8 @@ cases <- list(
   softmin = list(fit = bounded(formula.s = ~ z),
                  needs = list(prob = "x", link = "x", response = c("x", "k", "n"), mean = c("x", "k", "n"),
                               dispersion = c("x", "z", "k", "n"), shape = NULL)),
+  poly = list(fit = bounded(formula.s = ~ z, link.s = "poly"),
+              needs = list(prob = "x", dispersion = c("x", "z", "k", "n"), shape = NULL)),
   identity = list(fit = bounded(formula.s = ~ z, link.s = "identity"),
                   needs = list(prob = "x", mu = c("x", "k", "n"), dispersion = "z")),
   QPD2 = list(fit = bounded(family = "QPD2", formula.s = ~ g, link.s = "log"),

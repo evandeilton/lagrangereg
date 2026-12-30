@@ -13,8 +13,9 @@ wormplot(object, seed = 123L, plot = TRUE, ...)
 \item{object}{Fitted model of class \code{"lagrangereg"}.}
 
 \item{seed}{Seed of the randomization (default 123), passed to \code{\link[=set.seed]{set.seed()}}; the
-state of the generator is restored at the end. \code{NULL} continues the random number
-stream of the session.}
+state of the generator is restored at the end, with the exception given in
+\link[=lagrangereg-methods]{residuals()}. \code{NULL} continues the random number stream of the
+session.}
 
 \item{plot}{Logical; if \code{TRUE} (default), draws the plot.}
 

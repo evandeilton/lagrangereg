@@ -170,7 +170,8 @@ with \code{t.cap} and an NB1 at its Poisson limit (see below), the dispersion su
 \code{"response"} uses the zero-inflation submodel as well. For \code{\link[=qpdreg]{qpdreg()}} models,
 \code{"prob"}, \code{"link"}, \code{"response"}, \code{"mean"}, \code{"mu"} and \code{"nominal"} use the mean
 submodel, \code{"dispersion"} the submodel of \eqn{s}{s} and, with the links \code{"softmin"}
-and \code{"poly"}, that of the mean, and \code{"shape"} none.
+and \code{"poly"}, that of the mean, and \code{"shape"} none. With every link, \code{"dispersion"}
+is 0 in rows whose response in \code{newdata} has no trials.
 \item With \code{na.action = na.omit}, \code{predict()} leaves out the rows with a missing
 value in the model frame of a submodel that \code{type} uses, which includes the \code{NaN} of a
 transformation such as \code{log(x)}, or, where \code{type} depends on it, a missing
