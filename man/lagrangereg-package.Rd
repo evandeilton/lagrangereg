@@ -30,6 +30,7 @@ Birkhauser, Boston. \doi{10.1007/0-8176-4477-6}
 Useful links:
 \itemize{
   \item \url{https://github.com/evandeilton/lagrangereg}
+  \item \url{https://evandeilton.github.io/lagrangereg/}
   \item Report bugs at \url{https://github.com/evandeilton/lagrangereg/issues}
 }
 

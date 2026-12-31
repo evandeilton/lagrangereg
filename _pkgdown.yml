@@ -1,0 +1,69 @@
+url: https://evandeilton.github.io/lagrangereg/
+
+template:
+  bootstrap: 5
+  bootswatch: litera
+  theme: breeze-light
+  math-rendering: katex
+  bslib:
+    base_font: {google: "Ubuntu"}
+    heading_font: {google: "Ubuntu"}
+    code_font: {google: "Ubuntu Mono"}
+
+navbar:
+  structure:
+    left: [intro, reference, articles, news]
+    right: [search, github]
+  components:
+    github:
+      icon: fab fa-github fa-lg
+      href: https://github.com/evandeilton/lagrangereg
+      aria-label: GitHub
+  bg: light
+  type: light
+
+footer:
+  structure:
+    left: developed_by
+    right: built_with
+
+articles:
+  - title: Get started
+    desc: Fitting, comparing and checking models for unbounded and bounded counts.
+    navbar: ~
+    contents:
+      - lagrangereg
+  - title: Case studies
+    desc: Worked analyses of counts and of proportions.
+    navbar: ~
+    contents:
+      - counts
+      - proportions
+
+reference:
+  - title: Package
+    desc: Overview of the models and of the functions.
+    contents:
+      - lagrangereg-package
+  - title: Model fitting
+    desc: Fit a regression model to unbounded or bounded counts and set the optimizer.
+    contents:
+      - lkdreg
+      - qpdreg
+      - lagrangereg
+      - lagrangereg.control
+  - title: Summaries and prediction
+    desc: Coefficients, standard errors, log-likelihood, fitted values, predictions and residuals.
+    contents:
+      - lagrangereg-methods
+  - title: Inference
+    desc: Confidence intervals and tests of nested models.
+    contents:
+      - confint.lagrangereg
+      - lrtest
+  - title: Diagnostics and scoring
+    desc: Residual plots, influential observations and the quality of the predictive distribution.
+    contents:
+      - wormplot
+      - local.influence
+      - scoring.rules

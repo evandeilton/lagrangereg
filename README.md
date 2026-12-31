@@ -74,7 +74,7 @@ lrtest(m0, m1)
 ## Checking a fit
 
 Each fit reports a convergence code: 0 is an interior maximum; other codes
-describe boundary solutions or a failure to converge (see
+describe boundary or singular solutions, or a failure to converge (see
 `?lagrangereg.control`).
 
 ```r
@@ -84,7 +84,12 @@ wormplot(m1)
 scoring.rules(m1)$mean.log.score
 ```
 
-The vignette `vignette("lagrangereg")` goes through these steps with examples.
+## Documentation
+
+The [website](https://evandeilton.github.io/lagrangereg/) has the reference pages and
+three vignettes: an [introduction](https://evandeilton.github.io/lagrangereg/articles/lagrangereg.html),
+[dispersion and excess zeros in count regression](https://evandeilton.github.io/lagrangereg/articles/counts.html)
+and [proportions with extra-binomial variation](https://evandeilton.github.io/lagrangereg/articles/proportions.html).
 
 ## References
 

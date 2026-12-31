@@ -1,0 +1,12 @@
+/* The litera theme sets paragraphs in a serif face; use the font of the rest of the page */
+p,
+blockquote {
+  font-family: inherit;
+}
+
+/* Wide formulas scroll inside their own box on narrow screens */
+.katex-display {
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 0.15em 0;
+}

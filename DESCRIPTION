@@ -1,6 +1,6 @@
 Package: lagrangereg
 Title: Regression Models Based on Lagrangian and Quasi-Probability Distributions
-Version: 0.1.3
+Version: 0.1.3.9000
 Authors@R: c(person(given = "José Evandeilton",
                     family = "Lopes",
                     role = c("aut", "cre"),
@@ -17,7 +17,8 @@ Description: Maximum likelihood regression for counts with distributions
     The computations are written in 'C++' with 'RcppArmadillo' and the headers
     of 'lagrangedist'.
 License: MIT + file LICENSE
-URL: https://github.com/evandeilton/lagrangereg
+URL: https://github.com/evandeilton/lagrangereg,
+    https://evandeilton.github.io/lagrangereg/
 BugReports: https://github.com/evandeilton/lagrangereg/issues
 Encoding: UTF-8
 Language: en-US

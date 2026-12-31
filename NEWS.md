@@ -1,3 +1,9 @@
+# lagrangereg (development version)
+
+* The package has a website, <https://evandeilton.github.io/lagrangereg/>, and two new
+  vignettes: `vignette("counts")` on dispersion and excess zeros in count regression, and
+  `vignette("proportions")` on proportions with extra-binomial variation.
+
 # lagrangereg 0.1.3
 
 * 'lagrangedist' 0.1.3 or newer is required.
