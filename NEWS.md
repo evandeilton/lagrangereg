@@ -1,4 +1,4 @@
-# lagrangereg (development version)
+# lagrangereg 0.1.2
 
 * `predict()` needs in `newdata` only the variables of the submodels that `type` uses,
   and `na.action` considers only those. The mean of an NB1 fit without `t.cap` is no
