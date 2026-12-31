@@ -1,8 +1,10 @@
 # lagrangereg (development version)
 
-* The package has a website, <https://evandeilton.github.io/lagrangereg/>, and two new
-  vignettes: `vignette("counts")` on dispersion and excess zeros in count regression, and
-  `vignette("proportions")` on proportions with extra-binomial variation.
+* The package has a website, <https://evandeilton.github.io/lagrangereg/>.
+* The vignettes are complete analyses of published data, compared with `glm()`,
+  `MASS::glm.nb()` and `aod::betabin()`: `vignette("lagrangereg")` on recreation trips, and
+  the new `vignette("counts")` on doctor visits and credit reports and
+  `vignette("proportions")` on litters and other clusters.
 
 # lagrangereg 0.1.3
 

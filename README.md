@@ -88,8 +88,8 @@ scoring.rules(m1)$mean.log.score
 
 The [website](https://evandeilton.github.io/lagrangereg/) has the reference pages and
 three vignettes: an [introduction](https://evandeilton.github.io/lagrangereg/articles/lagrangereg.html),
-[dispersion and excess zeros in count regression](https://evandeilton.github.io/lagrangereg/articles/counts.html)
-and [proportions with extra-binomial variation](https://evandeilton.github.io/lagrangereg/articles/proportions.html).
+[doctor visits and credit reports](https://evandeilton.github.io/lagrangereg/articles/counts.html)
+and [proportions from litters and other clusters](https://evandeilton.github.io/lagrangereg/articles/proportions.html).
 
 ## References
 
