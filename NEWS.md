@@ -1,3 +1,7 @@
+# lagrangereg 0.1.3
+
+* 'lagrangedist' 0.1.3 or newer is required.
+
 # lagrangereg 0.1.2
 
 * `predict()` needs in `newdata` only the variables of the submodels that `type` uses,
