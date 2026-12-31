@@ -3,11 +3,17 @@
 ## lagrangereg (development version)
 
 - The package has a website,
-  <https://evandeilton.github.io/lagrangereg/>, and two new vignettes:
+  <https://evandeilton.github.io/lagrangereg/>.
+- The vignettes are complete analyses of published data, compared with
+  [`glm()`](https://rdrr.io/r/stats/glm.html),
+  [`MASS::glm.nb()`](https://rdrr.io/pkg/MASS/man/glm.nb.html) and
+  [`aod::betabin()`](https://rdrr.io/pkg/aod/man/betabin.html):
+  [`vignette("lagrangereg")`](https://evandeilton.github.io/lagrangereg/articles/lagrangereg.md)
+  on recreation trips, and the new
   [`vignette("counts")`](https://evandeilton.github.io/lagrangereg/articles/counts.md)
-  on dispersion and excess zeros in count regression, and
+  on doctor visits and credit reports and
   [`vignette("proportions")`](https://evandeilton.github.io/lagrangereg/articles/proportions.md)
-  on proportions with extra-binomial variation.
+  on litters and other clusters.
 
 ## lagrangereg 0.1.3
 

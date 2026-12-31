@@ -1,572 +1,418 @@
-# Dispersion and excess zeros in count regression
+# Doctor visits and credit reports: two count regressions
 
-A count can vary more than a Poisson variable for two reasons that call
-for different models. All counts may be more spread out than the Poisson
-allows, or some units may have a zero for a reason of their own. This
-vignette analyzes one data set from the question to the conclusion and
-shows how to tell the two apart with
+This vignette analyzes two published data sets of counts, from the
+question to a sentence for a report. The first asks how often elderly
+people on Medicaid see a doctor, and whether those in a managed care
+program go less often. The second asks which credit card applicants have
+derogatory reports, where one group has only zeros. Both start from
+[`glm()`](https://rdrr.io/r/stats/glm.html) and
+[`MASS::glm.nb()`](https://rdrr.io/pkg/MASS/man/glm.nb.html) and add
 [`lkdreg()`](https://evandeilton.github.io/lagrangereg/reference/lkdreg.md).
-It assumes familiarity with generalized linear models. The basic use of
-the package is in
+The basic use of the package is in
 [`vignette("lagrangereg")`](https://evandeilton.github.io/lagrangereg/articles/lagrangereg.md),
 and counts out of a known number of trials are in
 [`vignette("proportions")`](https://evandeilton.github.io/lagrangereg/articles/proportions.md).
 
-## The data
+## Doctor visits of elderly Medicaid eligibles
 
-This section presents the data and the question. `CreditCard`, in the
-package ‘AER’ (Kleiber and Zeileis, 2008), is Table F21.4 of Greene
-(2003). Each row is one of 1,319 applicants for a type of credit card,
-observed once. The response `active` is the number of active credit
-accounts of the applicant. We ask how this number depends on income, on
-home ownership and on the time at the current address, and who has no
-active account at all.
+This section presents the data and the question. `Medicaid1986`, in the
+package ‘AER’ (Kleiber and Zeileis, 2008), comes from the 1986 Medicaid
+Consumer Survey in two counties of California. Gurmu (1997) modeled the
+number of doctor visits with Poisson, negative binomial and hurdle
+regressions, separately for two programs: families with dependent
+children, and people with Supplementary Security Income (SSI). We use
+the SSI sample, in which everybody is 65 or older. The families are a
+different population, mostly women around 30.
 
 ``` r
 
 library(lagrangereg)
-data("CreditCard", package = "AER")
-cards <- CreditCard
-# One unit is a doubling: of the income around USD 30,000, and of 1 + years at the address
-cards$income2 <- log2(cards$income / 3)
-cards$years2 <- log2(1 + cards$months / 12)
-with(cards, c(n = length(active), mean = mean(active), variance = var(active),
-              zeros = mean(active == 0), max = max(active)))
-#>            n         mean     variance        zeros          max 
-#> 1319.0000000    6.9969674   39.7632685    0.1660349   46.0000000
+data("Medicaid1986", package = "AER")
+ssi <- subset(Medicaid1986, program == "ssi")
+ssi$age10 <- (ssi$age - 78) / 10  # decades from age 78, the mean
+t(sapply(split(ssi, ssi$enroll), function(d) c(persons = nrow(d), visits = mean(d$visits),
+  variance = var(d$visits), none = mean(d$visits == 0), max = max(d$visits),
+  days = mean(d$exposure), health1 = mean(d$health1))))
+#>     persons   visits  variance      none max     days     health1
+#> no      264 2.272727 14.533702 0.3295455  50 103.6856 -0.02399242
+#> yes     247 2.194332  7.539317 0.3319838  14 104.6316  0.02567206
 ```
 
-The variance is several times the mean, and 17% of the applicants have
-no active account. The variable `income` is in units of USD 10,000 a
-year, so `income2` is 0 at USD 30,000, and `years2` is 0 for somebody
-who has just moved, 1 after one year, 2 after three and 3 after seven.
-The age is not used, because some of its values are below one year. The
-first figure looks at the zeros and at the positive counts separately.
+The rows are the persons not enrolled and enrolled in the managed care
+program. Both groups average a little over two visits in about 104 days,
+with variances several times the means. The health index `health1` is
+the first principal component of three variables: functional
+limitations, acute conditions and chronic conditions. It has mean zero
+and a standard deviation of 1.4. The help page does not say which end is
+poor health. Larger values go with more visits, which suggests poor
+health, but the visits themselves cannot confirm it.
+
+Each person was observed for 71 to 120 days (`exposure`). Visits
+accumulate with time, so the logarithm of the days enters as an offset,
+a term with coefficient fixed at one, and the model describes visits per
+100 days. The other covariates are those of Gurmu (1997), with age and
+its square.
+
+## The familiar models and the generalized Poisson
+
+This section fits the usual models and one more. The Poisson has
+variance equal to the mean \mu. The negative binomial of `glm.nb()` has
+variance \mu + \mu^2/\theta, so that the ratio of variance to mean grows
+with the mean. In the generalized Poisson (`family = "GPD"`; Consul and
+Famoye, 2006) the variance is \phi\mu, with the same ratio \phi for
+everybody, as in a quasi-Poisson model but with a full distribution.
+`"NB1"` is a negative binomial with that same variance. All of them have
+a log link for the mean.
 
 ``` r
 
-cards$stay <- cut(cards$months, c(-1, 6, 12, 24, 48, 96, Inf))
-by_stay <- aggregate(cbind(years = months / 12, zero = active == 0) ~ stay, cards, mean)
-positive <- aggregate(active ~ stay, cards, mean, subset = active > 0)
-op <- par(mfrow = c(1, 2), mar = c(4, 4, 1, 1))
-plot(zero ~ years, by_stay, log = "x", type = "b", pch = 19, ylim = c(0, 0.45),
-     xlab = "Years at the address (log scale)", ylab = "Share with no active account")
-plot(by_stay$years, positive$active, log = "x", type = "b", pch = 19, ylim = c(0, 12),
-     xlab = "Years at the address (log scale)", ylab = "Mean of the positive counts")
-par(op)
+f <- visits ~ health1 + health2 + access + age10 + I(age10^2) + gender + married + ethnicity +
+  school + children + income + enroll + offset(log(exposure / 100))
+pois <- glm(f, family = poisson, data = ssi)
+nb2 <- MASS::glm.nb(f, data = ssi)
+gpd <- lkdreg(f, data = ssi, family = "GPD")
+nb1 <- lkdreg(f, data = ssi, family = "NB1")
+c(Poisson = AIC(pois), glm.nb = AIC(nb2), NB1 = AIC(nb1), GPD = AIC(gpd))
+#>  Poisson   glm.nb      NB1      GPD 
+#> 2396.544 1982.356 1984.522 1979.709
+main <- c("health1", "health2", "I(age10^2)", "enrollyes")
+se <- function(m) sqrt(diag(vcov(m)))[main]
+round(cbind(Poisson = coef(pois)[main], se = se(pois), glm.nb = coef(nb2)[main], se = se(nb2),
+            GPD = coef(gpd)[main], se = se(gpd)), 3)
+#>            Poisson    se glm.nb    se    GPD    se
+#> health1      0.248 0.020  0.273 0.036  0.211 0.030
+#> health2     -0.069 0.043 -0.145 0.077 -0.130 0.068
+#> I(age10^2)  -0.471 0.060 -0.421 0.089 -0.455 0.092
+#> enrollyes   -0.074 0.061 -0.087 0.107 -0.037 0.096
 ```
 
-![Two panels against years at the current address. Left: the share of
-applicants with no active account falls from about one third to less
-than one tenth. Right: the mean of the positive counts changes
-little.](counts_files/figure-html/explore-1.png)
+The Poisson is far behind, and its standard errors are too small,
+between a half and two thirds of the others, because it ignores the
+extra variation. Among the other three, the GPD has the lowest AIC, by
+2.6 over `glm.nb()`. That is a slight preference, not a verdict, so the
+main results below are given under both.
 
-The applicants are in six groups by time at the address, placed at the
-mean time of each group. The share of zeros falls steeply over the first
-years, and the mean of the positive counts changes little. This suggests
-that time at the address matters for having any account rather than for
-how many, which the models below put to the test.
-
-## Four distributions with the same mean
-
-This section compares the families without covariates, to show what
-their parameters do. Let \mu be the mean of the count and \phi the
-dispersion, the ratio of the variance to the mean. The Poisson has \phi
-= 1. The generalized Poisson (GPD) and the negative binomial of type 1
-(NB1) have a free \phi, which for the NB1 is above 1. The Lagrangian
-Katz (LKD) adds a shape \beta, with 0 \le \beta \< 1, which changes the
-distribution when the mean and the variance are held fixed. The GPD is
-the case \beta = 0, and the NB1 the case \beta = 1 - 1/\phi (Consul and
-Famoye, 2006).
+Before the distribution is refined, the mean should be right. The first
+check estimates the coefficient of the logarithm of the days, which the
+offset fixes at one, and the second compares observed and fitted visits
+in five groups of equal size, from the lowest to the highest values of
+the health index, with and without a quadratic term.
 
 ``` r
 
-families <- c(Poisson = "Poisson", GPD = "GPD", NB1 = "NB1", LKD = "LKD")
-one <- lapply(families, function(k) lkdreg(active ~ 1, data = cards, family = k))
-# Probability of no account under a fit without covariates
-p0 <- function(m) lagrangedist::dlkd(0, m$mu[1], m$phi[1], m$beta[1], truncate = m$truncated[1])
-round(sapply(one, function(m) c(logLik = m$logLik, phi = m$phi[1], beta = m$beta[1],
-  fitted.mean = fitted(m)[[1]], P.zero = p0(m), code = m$convergence)), 3)
-#>               Poisson       GPD       NB1       LKD
-#> logLik      -5940.709 -4024.906 -3973.827 -3947.889
-#> phi             1.000     8.398     7.462     6.524
-#> beta            0.000     0.000     0.866     0.934
-#> fitted.mean     6.997     6.997     6.997     6.997
-#> P.zero          0.001     0.089     0.113     0.129
-#> code            0.000     0.000     0.000     0.000
+free <- update(gpd, . ~ . + log(exposure))  # its coefficient is added to the 1 of the offset
+round(1 + c(exponent = coef(free)[["log(exposure)"]], confint(free, "log(exposure)")), 2)
+#> exponent                   
+#>     0.21    -0.98     1.39
+fifth <- cut(ssi$health1, quantile(ssi$health1, 0:5 / 5), include.lowest = TRUE)
+gpd2 <- update(gpd, . ~ . + I(health1^2))
+by_fifth <- function(x) tapply(x, fifth, mean)
+round(rbind(observed = by_fifth(ssi$visits), linear = by_fifth(fitted(gpd)),
+            quadratic = by_fifth(fitted(gpd2))), 2)
+#>           [-2.26,-1.37] (-1.37,-0.65] (-0.65,0.416] (0.416,1.32] (1.32,4.81]
+#> observed           1.05          1.87          1.94         2.66        3.72
+#> linear             1.43          1.78          2.01         2.51        3.47
+#> quadratic          1.23          1.77          2.15         2.74        3.32
 ```
 
-All four reproduce the sample mean. The Poisson leaves almost no
-probability at zero, and its log-likelihood is thousands of units lower.
-The GPD and the NB1 have one dispersion parameter each and differ all
-the same: the GPD gives less probability to zero. The LKD comes nearest
-to the observed share of 0.166, with a shape close to 1, but still falls
-short of it. The fitted LKD is truncated to a finite support, where
-these meanings of \mu and \phi are approximate; see
-[`vignette("lagrangereg")`](https://evandeilton.github.io/lagrangereg/articles/lagrangereg.md).
+The days vary little, and the 95% interval of their coefficient contains
+both one and zero: the data neither confirm nor reject the offset, which
+we keep because visits accumulate with time. The model that is linear in
+`health1` predicts too many visits for the lowest fifth. The quadratic
+term corrects part of this (likelihood ratio test, p = 0.017), and we
+keep it.
 
-[`lrtest()`](https://evandeilton.github.io/lagrangereg/reference/lrtest.md)
-compares nested models, and the reference distribution depends on the
-pair. The Poisson is a limit of the NB1, at the edge \phi = 1 of its
-parameter space. The likelihood ratio statistic is then zero in about
-half of the samples drawn under the Poisson, and the p-value comes from
-an equal mixture of a point mass at zero and a chi-square with one
-degree of freedom (Self and Liang, 1987). For the GPD against the LKD
-there is no such reference: the derivative of the log-likelihood in
-\beta, the score, is zero at \beta = 0 whatever the data, and the
-p-value is `NA`.
+## Does the model need a dispersion submodel or a zero part?
+
+This section asks whether the distribution describes the counts, or
+needs one of two extensions. With `formula.phi` the ratio \phi depends
+on covariates. With `formula.zi` some persons have a zero with
+certainty, on top of the zeros of the count distribution (Lambert,
+1992). The simplest versions let \phi change with the health index and
+give everybody the same probability of a certain zero.
 
 ``` r
 
-lrtest(one$Poisson, one$NB1)
-#> Likelihood Ratio Test (Poisson vs. NB1)
-#>   LRT = 3933.7647, df = 1, p-value = 0
-#>   Null distribution: Self-Liang boundary mixture: 0.5*chi2(0) + 0.5*chi2(1) 
-#>   Note: phi = 1 is on the boundary of the parameter space
-lrtest(one$GPD, one$LKD)
-#> Likelihood Ratio Test (GPD vs. LKD)
-#>   LRT = 154.0327, df = 1, p-value = NA
-#>   Null distribution: not available 
-#>   Note: beta = 0 is a fold of the LKD, where the score of beta is zero
-```
-
-The `NA` is not a failure of the fits. A parametric bootstrap,
-`reference = "bootstrap"`, can give a p-value for such pairs, under the
-conditions in
-[`?lrtest`](https://evandeilton.github.io/lagrangereg/reference/lrtest.md).
-The NB1 is inside the parameter space of the LKD, and that test is an
-ordinary one, used below.
-
-Does the LKD fit better because the counts have its shape, or because
-only the shape can still raise the probability of zero? In a
-zero-inflated model a count is zero with probability \pi, an excess
-zero, and otherwise comes from the count distribution, which can also
-give a zero (Lambert, 1992). The parameters \mu and \phi then describe
-the counts that are not excess zeros, and the ratio of the variance to
-the mean of the response is \phi + \pi\mu. The argument
-`formula.zi = ~ 1` adds a constant \pi.
-
-``` r
-
-one_zi <- lapply(families[c("NB1", "LKD")], function(k)
-  lkdreg(active ~ 1, formula.zi = ~ 1, data = cards, family = k))
-sapply(one_zi, function(m) c(logLik = m$logLik, beta = m$beta[1], pi = m$pi[1],
-                             code = m$convergence))
-#>                  NB1           LKD
-#> logLik -3912.6672941 -3910.9069491
-#> beta       0.7912283     0.8682647
-#> pi         0.1355766     0.1281595
-#> code       0.0000000     0.0000000
-lrtest(one_zi$NB1, one_zi$LKD)
-#> Likelihood Ratio Test (NB1 vs. LKD)
-#>   LRT = 3.5207, df = 1, p-value = 0.06061
-#>   Null distribution: chi-square with 1 df
-```
-
-The statistic of the NB1 against the LKD drops from 51.9 to 3.5 once the
-zeros have their own parameter. Most of what the shape contributed was a
-way to describe the zeros. The regression models below therefore use the
-NB1.
-
-## Dispersion or zeros
-
-This section adds the covariates and asks where the time at the address
-belongs. All models have the same mean submodel, \log \mu_i linear in
-the three covariates. The argument `formula.phi` gives \log(\phi_i - 1)
-of the NB1 its own covariates, and `formula.zi` does the same for the
-logit of \pi_i. The scale of the dispersion coefficients depends on the
-family: for the GPD and the LKD they refer to \log \phi_i.
-
-``` r
-
-f <- active ~ income2 + owner + years2
-nb <- lkdreg(f, data = cards, family = "NB1")
-nb_phi <- update(nb, formula.phi = ~ years2)
-nb_zi1 <- update(nb, formula.zi = ~ 1)
-nb_zi <- update(nb, formula.zi = ~ income2 + owner + years2)
-nb_both <- update(nb_zi, formula.phi = ~ years2)
-models <- list("constant phi" = nb, "phi ~ years2" = nb_phi, "zi ~ 1" = nb_zi1,
-               "zi ~ all" = nb_zi, "zi ~ all, phi ~ years2" = nb_both)
-t(sapply(models, function(m) c(logLik = m$logLik, df = m$df, AIC = AIC(m),
-  code = m$convergence, mean.slope = coef(m)[["years2"]])))
-#>                           logLik df      AIC code   mean.slope
-#> constant phi           -3895.258  5 7800.516    0  0.120196051
-#> phi ~ years2           -3875.242  6 7762.485    0  0.037111675
-#> zi ~ 1                 -3839.195  6 7690.391    0  0.004328382
-#> zi ~ all               -3786.466  9 7590.932    0 -0.042258685
-#> zi ~ all, phi ~ years2 -3786.466 10 7592.932    0 -0.042256180
-```
-
-The last column is the coefficient of `years2` in the mean. The AIC, the
-log-likelihood penalized by the number of parameters, is lowest for
-`zi ~ all`. It is a rough guide here, because the absence of zero
-inflation is at the edge of the parameter space. Suppose that the
-analysis stopped at the first two rows. The test of a dispersion that
-depends on the time at the address is regular, and its p-value is tiny.
-
-``` r
-
-lrtest(nb, nb_phi)
-#> Likelihood Ratio Test (NB1 vs. NB1)
-#>   LRT = 40.0310, df = 1, p-value = 2.5e-10
-#>   Null distribution: chi-square with 1 df
-coef(nb_phi, what = "dispersion")
-#> (Intercept)      years2 
-#>   2.4057512  -0.3435092
-```
-
-The dispersion falls with the time at the address, and it would be easy
-to conclude that newer residents are simply more variable. But a group
-with many excess zeros also has a large ratio of variance to mean,
-\phi + \pi\mu. Without a zero-inflation part only the mean and the
-dispersion can follow the zeros, and here both do: the coefficient of
-`years2` in the mean is positive in the first two models and slightly
-negative in `zi ~ all`. The way to tell the explanations apart is to let
-them compete in one model.
-
-``` r
-
-lrtest(nb_zi, nb_both)
-#> Likelihood Ratio Test (NB1 vs. NB1)
-#>   LRT = 0.0000, df = 1, p-value = 0.9995
-#>   Null distribution: chi-square with 1 df
-coef(nb_both, what = "dispersion")
-#>  (Intercept)       years2 
-#> 1.188781e+00 3.951864e-05
-```
-
-With covariates in the zero-inflation part, the dispersion submodel adds
-nothing: its coefficient is close to zero, with a standard error of
-0.06. The converse does not hold. The fits with `phi ~ years2` and with
-both submodels differ by 89 units of log-likelihood, for 4 parameters.
-
-That last comparison has no p-value from
-[`lrtest()`](https://evandeilton.github.io/lagrangereg/reference/lrtest.md),
-nor has `nb` against `nb_zi`: without inflation the coefficients of \pi
-have no meaning, and the reference distribution is not known. Two steps
-avoid the problem: a test of a constant \pi, with the mixture as the
-reference, and a regular test of the covariates added to it.
-
-``` r
-
-lrtest(nb, nb_zi1)
-#> Likelihood Ratio Test (NB1 vs. NB1)
-#>   LRT = 112.1248, df = 1, p-value = 1.678e-26
-#>   Null distribution: Self-Liang boundary mixture: 0.5*chi2(0) + 0.5*chi2(1) 
-#>   Note: pi = 0 is on the boundary of the parameter space
-lrtest(nb_zi1, nb_zi)
-#> Likelihood Ratio Test (NB1 vs. NB1)
-#>   LRT = 105.4584, df = 3, p-value = 1.041e-22
-#>   Null distribution: chi-square with 3 df
-```
-
-The zeros are not the whole of the extra variation: with the
-zero-inflation submodel the estimate of \phi is 4.3, still far from the
-value 1 of the Poisson.
-
-## Checking the models
-
-This section asks whether the chosen model describes the counts, and not
-only whether it is better than the others. Randomized quantile residuals
-are approximately standard normal under a correct model (Dunn and Smyth,
-1996). The worm plot shows their deviations from the normal quantiles,
-so that a good model gives a flat band around zero (van Buuren and
-Fredriks, 2001).
-[`wormplot()`](https://evandeilton.github.io/lagrangereg/reference/wormplot.md)
-draws it, and also returns the points, used here to put three models on
-the same scale.
-
-``` r
-
-op <- par(mfrow = c(3, 1), mar = c(4, 4, 2, 1), cex = 1)
-for (k in c("constant phi", "phi ~ years2", "zi ~ all")) {
-  w <- wormplot(models[[k]], seed = 1, plot = FALSE)
-  plot(w, pch = 20, col = "#0072B280", ylim = c(-0.5, 0.5), main = k,
-       xlab = "Normal quantile", ylab = "Deviation")
-  abline(h = 0, lty = 2)
+check <- function(d) {
+  m <- update(gpd2, data = d)
+  c(phi = m$phi[1], p.phi.health = lrtest(m, update(m, formula.phi = ~ health1))$p.value,
+    p.zero = lrtest(m, update(m, formula.zi = ~ 1))$p.value, AIC.GPD = AIC(m),
+    AIC.glm.nb = AIC(MASS::glm.nb(formula(m), data = d)), AIC.NB1 = AIC(update(m, family = "NB1")))
 }
-par(op)
+all_persons <- check(ssi)
+round(all_persons, 3)
+#>          phi p.phi.health       p.zero      AIC.GPD   AIC.glm.nb      AIC.NB1 
+#>        3.184        0.025        1.000     1975.975     1977.856     1980.677
 ```
 
-![Worm plots of three NB1 models, one above the other. Without zero
-inflation, with or without a dispersion submodel, the points form an
-arch; with the zero-inflation submodel they stay near the zero line
-except at the ends.](counts_files/figure-html/worms-1.png)
-
-Without zero inflation the points form an arch, and the dispersion
-submodel leaves it almost as it was. With the zero-inflation submodel
-the band is flat between about -2 and 2, and the few points above the
-line at the upper end are applicants with more accounts than the model
-expects.
-
-Scoring rules compare predictive distributions, with lower values for
-better ones. On the data of the fit the mean logarithmic score is the
-log-likelihood divided by -n, which favors larger models. In a five-fold
-cross-validation each applicant is scored by a model fitted without the
-fifth of the data that contains the applicant.
+The same probability of a certain zero for all adds nothing. The
+dispersion seems to increase with the health index, with a p-value of
+0.025. Before believing it, we look for persons on whom the fit depends.
+[`local.influence()`](https://evandeilton.github.io/lagrangereg/reference/local.influence.md)
+gives each person’s share of the total influence on the estimates (Cook,
+1986).
 
 ``` r
 
-set.seed(1)
-fold <- sample(rep(1:5, length.out = nrow(cards)))
-score <- sapply(models[c("constant phi", "phi ~ years2", "zi ~ all")], function(m) {
-  out <- numeric(nrow(cards))
-  for (k in 1:5)
-    out[fold == k] <- scoring.rules(update(m, data = cards[fold != k, ]),
-                                    newdata = cards[fold == k, ])$log.score
-  out
-})
-colMeans(score)
-#> constant phi phi ~ years2     zi ~ all 
-#>     2.956981     2.942816     2.877033
-# Gain of each model over the one before it, with the standard error of the mean
-gain <- cbind("phi ~ years2" = score[, 1] - score[, 2], "zi ~ all" = score[, 2] - score[, 3])
-rbind(gain = colMeans(gain), se = apply(gain, 2, sd) / sqrt(nrow(gain)))
-#>      phi ~ years2    zi ~ all
-#> gain  0.014165156 0.065782613
-#> se    0.005205727 0.009722532
+share <- drop(local.influence(gpd2)$B.i)
+top <- order(share, decreasing = TRUE)[1:3]
+cbind(ssi[top, c("visits", "exposure", "age", "health1", "gender", "enroll")],
+      share = round(share[top], 3))
+#>     visits exposure age health1 gender enroll share
+#> 755     50      119  82   1.728   male     no 0.119
+#> 720      8       99  98   1.577 female    yes 0.014
+#> 942      0      118  82   0.486   male     no 0.012
+others <- ssi[-top[1], ]
+without_him <- check(others)
+round(without_him, 3)
+#>          phi p.phi.health       p.zero      AIC.GPD   AIC.glm.nb      AIC.NB1 
+#>        2.780        0.352        0.390     1942.054     1949.216     1940.985
 ```
 
-The dispersion submodel predicts better than a constant dispersion, as
-its p-value says, but most of the gain comes only with the model for the
-zeros.
+One man, not enrolled, had 50 visits in 119 days, and carries 12% of the
+total influence. The last line repeats the checks without him, and the
+evidence for the dispersion submodel is gone, with a p-value of 0.35. We
+therefore keep a constant \phi and no zero part. The GPD stays ahead of
+`glm.nb()`, and the NB1 becomes as good as the GPD. Fifty visits in 17
+weeks are unusual but possible, and nothing in the data says that the
+record is wrong, so he stays in the analysis and the report mentions
+him.
 
-## What the model says
-
-This section reads the estimates in the units of the problem. The Wald
-intervals come from [`confint()`](https://rdrr.io/r/stats/confint.html).
+The figure compares the number of persons with 0, 1, 2, … visits with
+the number expected under each model, the sum over persons of the fitted
+probabilities.
 
 ``` r
 
-ci <- cbind(estimate = coef(nb_zi), confint(nb_zi))
-round(ci, 3)
-#>                 estimate  2.5 % 97.5 %
-#> (Intercept)        1.968  1.868  2.068
-#> income2            0.225  0.157  0.293
-#> owneryes           0.367  0.275  0.459
-#> years2            -0.042 -0.081 -0.003
-#> phi:(Intercept)    1.189  1.055  1.322
-#> zi:(Intercept)     0.000 -0.428  0.427
-#> zi:income2         0.551  0.191  0.911
-#> zi:owneryes       -0.455 -0.894 -0.016
-#> zi:years2         -1.151 -1.499 -0.803
-```
-
-The exponentiated coefficients of the mean submodel are ratios of \mu,
-the mean number of accounts of applicants who are not excess zeros. With
-the other covariates fixed, homeowners have 1.44 times the mean of the
-others (95% interval 1.32 to 1.58), and a doubling of the income goes
-with a factor of 1.25 (1.17 to 1.34). The factor for a doubling of one
-plus the years at the address is 0.96 (0.92 to 1.00), at most a small
-decrease.
-
-In the zero-inflation part the same exponentials are odds ratios of
-being an excess zero. Each doubling of one plus the years multiplies
-these odds by 0.32 (0.22 to 0.45), and a doubling of the income by 1.73
-(1.21 to 2.49). Income thus works in two directions: applicants with
-higher incomes have higher odds of being an excess zero, and more
-accounts when they are not.
-
-The probability of having no account does not follow these odds alone.
-It is \pi + (1 - \pi) P(0), where P(0), the probability of zero of the
-count distribution, falls as \mu grows. The function `p_zero()` computes
-it for applicants without a home of their own, and
-[`predict()`](https://rdrr.io/r/stats/predict.html) gives \pi and the
-mean of the response, zeros included.
-
-``` r
-
-# One value per applicant, or per column of coefficients
-p_zero <- function(par, years, income2 = 0) {
-  x <- log2(1 + years)
-  phi <- 1 + exp(par["phi:(Intercept)", ])
-  mu <- exp(par["(Intercept)", ] + par["income2", ] * income2 + par["years2", ] * x)
-  excess <- plogis(par["zi:(Intercept)", ] + par["zi:income2", ] * income2 +
-                     par["zi:years2", ] * x)
-  excess + (1 - excess) * dnbinom(0, size = mu / (phi - 1), prob = 1 / phi)
+nb2 <- update(nb2, . ~ . + I(health1^2))
+pois <- update(pois, . ~ . + I(health1^2))
+expected <- function(prob) {
+  e <- sapply(0:12, function(k) sum(prob(k)))
+  c(e, nrow(ssi) - sum(e))
 }
-best <- cbind(coef(nb_zi))
-new <- expand.grid(years = c(0, 1, 7), income = c(3, 6))
-new <- transform(new, years2 = log2(1 + years), income2 = log2(income / 3), owner = "no")
-round(cbind(new[c("income", "years")], excess.zero = predict(nb_zi, new, type = "zero"),
-            no.account = p_zero(best, new$years, new$income2),
-            mean.accounts = predict(nb_zi, new, type = "response")), 2)
-#>   income years excess.zero no.account mean.accounts
-#> 1      3     0        0.50       0.52          3.58
-#> 2      3     1        0.24       0.28          5.21
-#> 3      3     7        0.03       0.09          6.11
-#> 4      6     0        0.63       0.64          3.28
-#> 5      6     1        0.35       0.37          5.55
-#> 6      6     7        0.05       0.08          7.49
+freq <- cbind(
+  observed = tabulate(pmin(ssi$visits, 13) + 1, 14),
+  Poisson = expected(function(k) dpois(k, fitted(pois))),
+  glm.nb = expected(function(k) dnbinom(k, mu = fitted(nb2), size = nb2$theta)),
+  GPD = expected(function(k) lagrangedist::dlkd(k, gpd2$mu, gpd2$phi, beta = 0)))
+rownames(freq) <- c(0:12, "13+")
+par(mar = c(4, 4, 1, 1))
+x <- barplot(freq[, "observed"], col = "grey85", border = NA, ylim = c(0, 180), cex.names = 0.8,
+             xlab = "Doctor visits in the observation period", ylab = "Persons")
+points(x, freq[, "Poisson"], pch = 4, lwd = 2, col = "#D55E00")
+points(x, freq[, "glm.nb"], pch = 2, lwd = 2, col = "#009E73")
+points(x, freq[, "GPD"], pch = 19, col = "#0072B2")
+legend("topright", bty = "n", pch = c(15, 4, 2, 19), pt.lwd = 2,
+       col = c("grey85", "#D55E00", "#009E73", "#0072B2"),
+       legend = c("Observed", "Poisson", "glm.nb", "GPD"))
 ```
 
-At both incomes fewer applicants are excess zeros after some years, so
-that the mean of all applicants rises although \mu does not.
+![Bars of the observed number of persons with 0 to 12 and 13 or more
+visits, with the numbers expected under three models. The Poisson
+expects half of the observed zeros and too many counts of one to three;
+the negative binomial and the generalized Poisson follow the bars
+closely.](counts_files/figure-html/frequencies-1.png)
+
+``` r
+
+round(t(freq[1:6, ]), 1)
+#>              0     1     2    3    4    5
+#> observed 169.0 103.0  71.0 56.0 43.0 14.0
+#> Poisson   89.8 123.2 108.0 78.0 50.3 29.9
+#> glm.nb   166.6 112.1  73.1 48.2 32.4 22.2
+#> GPD      169.6 106.3  71.3 48.8 33.8 23.6
+```
+
+The Poisson expects 90 persons without a visit, and there are 169. This
+gap is often read as a need for a zero-inflated or hurdle model. Here
+the GPD and the negative binomial close it with one dispersion
+parameter.
+
+## Visits by enrollment and by the health index
+
+This section turns the coefficients into visits. The exponential of a
+coefficient is a ratio of means: enrolled persons have 0.95 times the
+visits of the others with the same covariates. A ratio is hard to judge
+without its base, here about 2.1 visits in 100 days, and the
+coefficients of a quadratic cannot be read one by one. We therefore
+compute mean visits. The function gives all persons the same value of
+one covariate, keeps their other covariates, and averages the fitted
+means, or their differences if there is a second value. The interval
+comes from the delta method, because
 [`predict()`](https://rdrr.io/r/stats/predict.html) has no standard
-errors. Approximate intervals for a change of the probability come from
-coefficients drawn from the normal distribution with the estimated
-covariance matrix.
+errors. The function is for models with a log link, from
+[`lkdreg()`](https://evandeilton.github.io/lagrangereg/reference/lkdreg.md)
+or `glm.nb()`, and leaves the offset out, which here means 100 days.
 
 ``` r
 
-set.seed(2)
-draws <- coef(nb_zi) + t(chol(vcov(nb_zi))) %*% matrix(rnorm(9 * 2000), 9)
-change <- function(par) cbind(
-  "0 to 7 years, USD 30,000" = p_zero(par, 7) - p_zero(par, 0),
-  "USD 30,000 to 60,000, 0 years" = p_zero(par, 0, 1) - p_zero(par, 0),
-  "USD 30,000 to 60,000, 7 years" = p_zero(par, 7, 1) - p_zero(par, 7))
-round(cbind(change = change(best)[1, ],
-            t(apply(change(draws), 2, quantile, c(0.025, 0.975)))), 2)
-#>                               change  2.5% 97.5%
-#> 0 to 7 years, USD 30,000       -0.43 -0.54 -0.31
-#> USD 30,000 to 60,000, 0 years   0.12  0.03  0.19
-#> USD 30,000 to 60,000, 7 years  -0.01 -0.03  0.02
+# Average fitted mean with covariate `name` set to `to`, or its change from `from` to `to`.
+# Log link; the offset is taken as 0.
+mean_count <- function(fit, data, name, to, from = NULL) {
+  at <- function(value) {
+    data[[name]][] <- value  # one value for everybody; [] keeps the levels of a factor
+    X <- model.matrix(delete.response(terms(fit)), data)
+    mu <- drop(exp(X %*% coef(fit)[colnames(X)]))
+    list(mean = mean(mu), gradient = colMeans(mu * X))
+  }
+  a <- at(to)
+  if (!is.null(from)) a <- Map(`-`, a, at(from))
+  V <- vcov(fit)[names(a$gradient), names(a$gradient)]
+  a$mean + c(estimate = 0, lower = -1.96, upper = 1.96) * sqrt(drop(a$gradient %*% V %*% a$gradient))
+}
+q <- quantile(ssi$health1, c(0.25, 0.75), names = FALSE)
+fits <- list(GPD = gpd2, "GPD without him" = update(gpd2, data = others), glm.nb = nb2)
+enrolled <- t(sapply(fits, mean_count, ssi, "enroll", to = "yes", from = "no"))
+health <- t(sapply(fits, mean_count, ssi, "health1", to = q[2], from = q[1]))
+round(enrolled, 2)  # enrolled minus not enrolled
+#>                 estimate lower upper
+#> GPD                -0.11 -0.51  0.29
+#> GPD without him    -0.08 -0.46  0.30
+#> glm.nb             -0.21 -0.66  0.23
+round(health, 2)    # upper minus lower quartile of health1
+#>                 estimate lower upper
+#> GPD                 1.26  0.87  1.65
+#> GPD without him     1.21  0.84  1.57
+#> glm.nb              1.54  1.09  1.98
 ```
 
-Seven years at the address go with a clear decrease of the probability
-at USD 30,000. A doubling of the income raises it just after a move and
-shows no clear change after seven years. The next figure has the whole
-curve and compares two models with the data.
+No model shows a clear difference between enrolled and other persons;
+the intervals say how large a difference the data leave open. The visits
+increase with the health index in all three. The next figure has the
+whole curve, with the observed means of the five groups.
 
 ``` r
 
-grid <- seq(0, 20, 0.25)
-band <- sapply(grid, function(s) quantile(p_zero(draws, s), c(0.025, 0.975)))
-# Mean fitted probability of no account in each group of applicants
-group_zero <- function(m) tapply(
-  lagrangedist::dzilkd(0, m$mu, m$phi, m$beta, if (m$zero.inflated) m$pi else 0),
-  cards$stay, mean)
-op <- par(mar = c(4, 4, 1, 1))
-plot(grid, sapply(grid, function(s) p_zero(best, s)), type = "l", col = "#0072B2", lwd = 2,
-     ylim = c(0, 0.65), xlab = "Years at the current address",
-     ylab = "Probability of no active account")
-polygon(c(grid, rev(grid)), c(band[1, ], rev(band[2, ])), col = "#0072B233", border = NA)
-points(by_stay$years, by_stay$zero, pch = 19)
-points(by_stay$years, group_zero(nb_zi), pch = 2, col = "#0072B2", lwd = 2)
-points(by_stay$years, group_zero(nb_phi), pch = 4, col = "#D55E00", lwd = 2)
-legend("topright", bty = "n", pch = c(NA, 19, 2, 4), lwd = c(2, NA, NA, NA),
-       pt.lwd = 2, col = c("#0072B2", "black", "#0072B2", "#D55E00"),
-       legend = c("zi ~ all, renter with USD 30,000 (95% band)", "observed share, all applicants",
-                  "zi ~ all, mean of the group", "phi ~ years2, mean of the group"))
-par(op)
+grid <- seq(-2.2, 3, 0.2)
+curve_h <- sapply(grid, function(h) mean_count(gpd2, ssi, "health1", to = h))
+par(mar = c(4, 4, 1, 1))
+plot(grid, curve_h[1, ], type = "l", lwd = 2, col = "#0072B2", ylim = c(0, 5),
+     xlab = "Health index (health1)", ylab = "Mean visits in 100 days")
+polygon(c(grid, rev(grid)), c(curve_h[2, ], rev(curve_h[3, ])), col = "#0072B233", border = NA)
+points(by_fifth(ssi$health1), by_fifth(100 * ssi$visits / ssi$exposure), pch = 19)
+legend("topleft", bty = "n", pch = c(NA, 19), lwd = c(2, NA), col = c("#0072B2", "black"),
+       legend = c("GPD, 95% band", "Observed mean, fifths of the sample"))
 ```
 
-![Probability of no active account against years at the current address.
-The zero-inflated model falls from about one half to below one tenth,
-and its average over the applicants follows the observed shares; the
-average of the dispersion model is too low for recent
-movers.](counts_files/figure-html/curve-1.png)
+![Mean visits in 100 days against the health index. The fitted curve
+rises from about one visit at the lowest values to more than three at
+the highest, with a band that widens at the right end; the observed
+means of five groups lie near the
+curve.](counts_files/figure-html/health-curve-1.png)
 
-The symbols are averages over all the applicants of the six groups of
-the first figure: those of the model `zi ~ all` follow the observed
-shares, and those of `phi ~ years2` are too low for recent movers.
+The curve stops at 3, because only 2% of the persons are beyond. A
+report could say the following. *Among 511 people aged 65 or more and
+eligible for Medicaid, those enrolled in managed care had 0.11 fewer
+doctor visits per 100 days than the others with the same recorded
+characteristics (95% interval from 0.51 fewer to 0.29 more; generalized
+Poisson regression). Without one person with 50 visits the difference
+was 0.08 fewer (0.46 fewer to 0.30 more). Persons at the upper quartile
+of an index of limitations and conditions had 1.26 more visits than
+those at the lower quartile (0.87 to 1.65); the direction of the index
+is not documented.* The quadratic form was chosen with the same data, so
+the last interval may be somewhat too narrow. The data do not say how
+people came to be enrolled: the comparison is an association and not the
+effect of the program, and it does not exclude a difference of half a
+visit.
 
-## A small group
+## Derogatory credit reports: a group with only zeros
 
-This section repeats the analysis where the data are few, to show what a
-convergence code asks of the analyst. The 91 self-employed applicants
-have only 8 zeros among them.
+This section takes a case with many more zeros, and asks whether they
+need separate treatment. `CreditCard`, also in ‘AER’, is Table F21.4 of
+Greene (2003). The response `reports` is the number of major derogatory
+reports of an applicant for a credit card. The help page
+[`?AER::Greene2003`](https://rdrr.io/pkg/AER/man/Greene2003.html)
+reproduces two of his models with age, income, home ownership and card
+expenditure: a Poisson, and a “split population” model, which is a
+zero-inflated Poisson. We leave the expenditure out. It is zero for
+every applicant who was refused, and those refused have many more
+reports, so it is partly a consequence of the response. Seven applicants
+with a recorded age below one year are left out too.
 
 ``` r
 
-self <- subset(cards, selfemp == "yes")
-s_nb <- lkdreg(f, data = self, family = "NB1")
-s_zi1 <- update(s_nb, formula.zi = ~ 1)
-s_zi <- update(s_nb, formula.zi = ~ years2)
-sapply(list("no zi" = s_nb, "zi ~ 1" = s_zi1, "zi ~ years2" = s_zi),
-       function(m) c(logLik = m$logLik, code = m$convergence))
-#>            no zi    zi ~ 1 zi ~ years2
-#> logLik -276.2644 -275.3953   -271.3849
-#> code      0.0000    0.0000      7.0000
-lrtest(s_nb, s_zi1)
-#> Likelihood Ratio Test (NB1 vs. NB1)
-#>   LRT = 1.7383, df = 1, p-value = 0.09368
-#>   Null distribution: Self-Liang boundary mixture: 0.5*chi2(0) + 0.5*chi2(1) 
-#>   Note: pi = 0 is on the boundary of the parameter space
-lrtest(s_zi1, s_zi)
-#> Likelihood Ratio Test (NB1 vs. NB1)
-#>   LRT = 8.0207, df = 1, p-value = 0.004625
-#>   Null distribution: chi-square with 1 df
+data("CreditCard", package = "AER")
+cards <- transform(subset(CreditCard, age >= 18), age10 = (age - 35) / 10,
+                   income2 = log2(income / 3), none = active == 0)
+g <- reports ~ age10 + income2 + owner
+split_pois <- lkdreg(g, formula.zi = ~ 1, data = cards, family = "Poisson")
+card_gpd <- lkdreg(g, data = cards, family = "GPD")
+card_zi <- update(card_gpd, formula.zi = ~ 1)
+c(Poisson = AIC(glm(g, poisson, cards)), "Poisson + zero part" = AIC(split_pois),
+  glm.nb = AIC(MASS::glm.nb(g, cards)), GPD = AIC(card_gpd), "GPD + zero part" = AIC(card_zi))
+#>             Poisson Poisson + zero part              glm.nb                 GPD 
+#>            2957.361            2269.991            2102.259            2096.442 
+#>     GPD + zero part 
+#>            2097.905
 ```
 
-The first test finds little evidence of excess zeros in this group. The
-second seems to say that they depend on the time at the address, but the
-larger model has code 7: the log-likelihood keeps rising as some
-coefficients diverge, and their estimates are only where the search
-stopped. A code like this is a reason to look at the data before the
-p-value.
+80% of the applicants have no report. The zero part improves the Poisson
+enormously and declares 77% of the applicants to be certain zeros, but
+an overdispersed model without a zero part is better still, and adding
+one to it gains nothing (likelihood ratio test, p = 0.23). As with the
+visits, a large share of zeros is not evidence of a separate process.
+
+The place to look for one is the subject matter. A derogatory report
+usually concerns a credit account, and some applicants have no active
+account.
 
 ``` r
 
-coef(s_zi, what = "zero")
-#> (Intercept)      years2 
-#>  -410.39161    83.41217
-self[s_zi$pi > 0.5, c("active", "months", "income", "owner", "age")]
-#>      active months income owner age
-#> 1240      0    429     11   yes  53
-sort(self$months, decreasing = TRUE)[1:4]
-#> [1] 429 288 264 204
+with(cards, table("no account" = none, "any report" = reports > 0))
+#>           any report
+#> no account FALSE TRUE
+#>      FALSE   835  258
+#>      TRUE    219    0
+nb_all <- MASS::glm.nb(update(g, . ~ . + log2(active + 1)), data = cards)
+holders <- transform(subset(cards, !none), active2 = log2(active))
+hold_nb <- MASS::glm.nb(update(g, . ~ active2 + .), data = holders)
+hold_gpd <- lkdreg(formula(hold_nb), data = holders, family = "GPD")
+c("glm.nb, everybody" = AIC(nb_all), "glm.nb, holders" = AIC(hold_nb), "GPD, holders" = AIC(hold_gpd))
+#> glm.nb, everybody   glm.nb, holders      GPD, holders 
+#>          1968.736          1943.527          1954.198
+round(exp(cbind(ratio = coef(hold_nb), confint.default(hold_nb)))[-1, ], 2)
+#>          ratio 2.5 % 97.5 %
+#> active2   1.73  1.50   1.99
+#> age10     1.16  0.99   1.37
+#> income2   1.03  0.79   1.34
+#> owneryes  0.43  0.31   0.60
 ```
 
-The submodel gives probability one of being an excess zero to a single
-applicant, who has the longest stay of the group and no account, and
-practically zero to all the others. The test result is the effect of one
-row, in a direction opposite to that in the full data. Without that row
-the maximum is an interior one.
+None of the 219 applicants without an active account has a report. With
+the share of applicants with reports seen among those with a single
+account, about 15 of them would have one. The zeros of this group can be
+stated as a fact, and the counts modeled for the holders of accounts.
+Certain zeros add nothing to the log-likelihood, so the AIC of this
+analysis can be compared with that of a `glm.nb()` for everybody with
+the number of accounts in the mean: it is lower by 25.
 
-``` r
+Among the holders `glm.nb()` is the better model, and it expects 836
+zeros where 835 were observed. What
+[`lkdreg()`](https://evandeilton.github.io/lagrangereg/reference/lkdreg.md)
+contributes in this case is the test of a zero part, which `glm.nb()`
+does not have; the final model is `glm.nb()`. A report could say: *no
+applicant without an active account had a derogatory report. Among the
+others, twice as many active accounts went with 1.73 times as many
+reports (95% interval 1.50 to 1.99), and homeowners had 0.43 times the
+reports of other applicants (0.31 to 0.60), at the same age and income.*
+The data describe applicants for one card at one time, and do not show
+whether the accounts or the reports came first.
 
-s_less <- update(s_zi, data = self[self$months < max(self$months), ])
-s_less$convergence
-#> [1] 0
-cbind(estimate = coef(s_less)["zi:years2"], confint(s_less, "zi:years2"))
-#>            estimate     2.5 %     97.5 %
-#> zi:years2 -1.842481 -3.557175 -0.1277874
-confint(s_less, "zi:years2", type = "profile")
-#>           2.5 % 97.5 %
-#> zi:years2  -Inf    Inf
-# Deviance between this fit and the same model without inflation
-2 * (s_less$logLik - update(s_less, formula.zi = NULL)$logLik)
-#> [1] 3.730485
-```
+## With other data
 
-The slope now has the sign found in the full data, and its Wald
-interval, the estimate plus and minus 1.96 standard errors, excludes
-zero. The profile interval, which holds the values that a likelihood
-ratio test does not reject, is the whole line. The reason is that, for
-any slope, an intercept far below zero removes the inflation, so no
-value of the slope can have a deviance above the last number of the
-output, which is less than 3.84, the 95% quantile of the chi-square with
-one degree of freedom. These applicants alone do not support a
-conclusion about the slope.
-[`vignette("proportions")`](https://evandeilton.github.io/lagrangereg/articles/proportions.md)
-compares the two types of interval further. Code 0 does not certify the
-highest maximum either: a code describes the solution found. The
-argument `nstart` of
-[`lagrangereg.control()`](https://evandeilton.github.io/lagrangereg/reference/lagrangereg.control.md)
-adds starting values and gives a partial check.
-
-## Conclusion
-
-This section returns to the question. On average, homeowners have more
-active accounts than other applicants with the same income and time at
-the address. A higher income goes with more accounts among applicants
-who are not excess zeros, but also with more excess zeros, so that no
-gain shows for those who have just moved. Applicants who moved recently
-are more often without any account, and time at the address has little
-to do with the number of accounts of those who are not excess zeros. A
-model without a zero-inflation part attributes part of this pattern to
-the dispersion, with a very small p-value and a worse description of the
-data.
-
-The analysis has limits. The associations are not effects of moving or
-of buying a home, since a short stay may stand for a short credit
-history, which the data do not record. The data are applications for one
-type of card, and nothing here says how the applicants compare with the
-population. The model does not identify which applicants without an
-account are excess zeros, and the split between them and the zeros of
-the count distribution depends on the family. The models were chosen
-with the data that gave the p-values, which are therefore descriptive.
+This section sums up the steps to repeat. Fit the Poisson and
+`glm.nb()`, add the GPD and the NB1, and compare the AIC, which helps to
+tell whether the variance grows in proportion to the mean or faster.
+Check the mean before the distribution. Add a dispersion submodel or a
+zero part only where an overdispersed model fails, and see whether the
+evidence survives without the most influential rows. If a known group
+has only zeros, separate it by name. Look at the component `convergence`
+of each
+[`lkdreg()`](https://evandeilton.github.io/lagrangereg/reference/lkdreg.md)
+fit: 0 is an interior maximum, and
+[`?lagrangereg.control`](https://evandeilton.github.io/lagrangereg/reference/lagrangereg.control.md)
+explains the other codes. Then report a difference in the units of the
+count, with its interval.
 
 ## References
 
@@ -574,13 +420,18 @@ Consul, P. C. and Famoye, F. (2006). *Lagrangian Probability
 Distributions*. Birkhauser, Boston.
 [doi:10.1007/0-8176-4477-6](https://doi.org/10.1007/0-8176-4477-6)
 
-Dunn, P. K. and Smyth, G. K. (1996). Randomized quantile residuals.
-*Journal of Computational and Graphical Statistics*, 5(3), 236-244.
-[doi:10.1080/10618600.1996.10474708](https://doi.org/10.1080/10618600.1996.10474708)
+Cook, R. D. (1986). Assessment of local influence. *Journal of the Royal
+Statistical Society, Series B*, 48(2), 133-169.
+[doi:10.1111/j.2517-6161.1986.tb01398.x](https://doi.org/10.1111/j.2517-6161.1986.tb01398.x)
 
 Greene, W. H. (2003). *Econometric Analysis*, 5th edition. Prentice
 Hall, Upper Saddle River, NJ. Data: Table F21.4 of the [online
 complements](https://pages.stern.nyu.edu/~wgreene/Text/tables/tablelist5.htm).
+
+Gurmu, S. (1997). Semi-parametric estimation of hurdle regression models
+with an application to Medicaid utilization. *Journal of Applied
+Econometrics*, 12(3), 225-242. Data: [Journal of Applied Econometrics
+Data Archive](http://qed.econ.queensu.ca/jae/1997-v12.3/gurmu/).
 
 Kleiber, C. and Zeileis, A. (2008). *Applied Econometrics with R*.
 Springer, New York.
@@ -589,13 +440,3 @@ Springer, New York.
 Lambert, D. (1992). Zero-inflated Poisson regression, with an
 application to defects in manufacturing. *Technometrics*, 34(1), 1-14.
 [doi:10.2307/1269547](https://doi.org/10.2307/1269547)
-
-Self, S. G. and Liang, K.-Y. (1987). Asymptotic properties of maximum
-likelihood estimators and likelihood ratio tests under nonstandard
-conditions. *Journal of the American Statistical Association*, 82(398),
-605-610.
-[doi:10.1080/01621459.1987.10478472](https://doi.org/10.1080/01621459.1987.10478472)
-
-van Buuren, S. and Fredriks, M. (2001). Worm plot: a simple diagnostic
-device for modelling growth reference curves. *Statistics in Medicine*,
-20(8), 1259-1277. [doi:10.1002/sim.746](https://doi.org/10.1002/sim.746)

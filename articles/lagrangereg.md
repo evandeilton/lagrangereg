@@ -1,244 +1,359 @@
-# Regression for counts with lagrangereg
+# Regression for counts: a travel cost study with lagrangereg
 
-This vignette fits regression models to unbounded and to bounded counts,
-compares nested models and shows how to read the convergence code of a
-fit.
-[`lkdreg()`](https://evandeilton.github.io/lagrangereg/reference/lkdreg.md)
-covers counts 0, 1, 2, … with the Poisson, generalized Poisson, negative
-binomial type 1 and Lagrangian Katz families.
-[`qpdreg()`](https://evandeilton.github.io/lagrangereg/reference/qpdreg.md)
-covers a number of successes out of a known number of trials with the
-binomial, beta-binomial, quasi-binomial type II and quasi-Polya type II
-families. The distributions are described by Consul and Famoye (2006).
+What is a boating trip to a public lake worth to those who make it?
+There is no market price, but those who live farther away pay more for
+each trip and make fewer. This vignette estimates that relation from
+counts of trips and ends with a value in dollars per trip. Two short
+examples then cover rates and proportions, and the last section says
+which model suits which data.
+
+## The data
+
+This section looks at the data and chooses the sample.
+`RecreationDemand`, in the package ‘AER’, has the number of boating
+trips to Lake Somerville, Texas, in 1980, from a survey of registered
+owners of leisure boats (Seller, Stoll and Chavas, 1985). Its help page
+fits a Poisson and a negative binomial, as in Cameron and Trivedi
+(1998). The cost of a visit in dollars is `costS` for this lake, and
+`costC` and `costH` for the lakes Conroe and Houston. The other
+variables are a rating of the quality of the lake, water-skiing, income
+and the payment of an annual user fee.
 
 ``` r
 
 library(lagrangereg)
 ```
 
-## Unbounded counts
-
-This section models the mean and the dispersion of a count. The data are
-simulated from a generalized Poisson distribution whose variance is 2.2
-times the mean, with a covariate `age` and two groups.
-
 ``` r
 
-set.seed(2027)
-n <- 300
-d <- data.frame(age = round(runif(n, 20, 70)), group = gl(2, n / 2, labels = c("a", "b")))
-mu <- exp(0.4 + 0.02 * (d$age - 45) + 0.3 * (d$group == "b"))
-d$visits <- lagrangedist::rlkd(n, mu, phi = 2.2, beta = 0)
+data("RecreationDemand", package = "AER")
+boats <- RecreationDemand
+table(rating = boats$quality, "any trip" = boats$trips > 0)
+#>       any trip
+#> rating FALSE TRUE
+#>      0   372    2
+#>      1    10   22
+#>      2     7   24
+#>      3    17   84
+#>      4     7   60
+#>      5     4   50
+# The two owners for whom this lake is cheapest relative to the others
+relative <- boats$costS / ((boats$costC + boats$costH) / 2)
+boats[order(relative)[1:2], c("trips", "quality", "costS", "costC", "costH")]
+#>     trips quality costS costC costH
+#> 554     3       5 8.057 71.41 66.74
+#> 659    88       2 6.210 22.49 25.46
+odd <- which.min(relative)
+visitors <- subset(boats[-odd, ], quality > 0)
 ```
 
-The mean has a log link in every family. The families differ in the
-dispersion and in the shape of the distribution, and the generalized
-Poisson and the negative binomial have one parameter more than the
-Poisson.
+The first owner of the second table would pay eight to nine times less
+for this lake than for the others. The next largest ratio is less than
+half of that, so the cost is implausible, and this owner is left out. A
+rating of 0 is not a low one: according to the help page, it stands for
+owners who had not visited the lake. The analysis keeps the 284 owners
+with a rating. This selection is related to the response: nearly all
+owners with trips have a rating and few of the others do, and at the
+same costs for the other lakes those with a higher cost for this one are
+less often among them. The results are about the number of trips of
+owners who had visited the lake, not about the demand of all boat
+owners.
+
+## A first fit
+
+This section fits the Poisson and then the same formula with
+[`lkdreg()`](https://evandeilton.github.io/lagrangereg/reference/lkdreg.md).
+Both have a log link for the mean.
 
 ``` r
 
-f <- visits ~ age + group
-families <- c(Poisson = "Poisson", GPD = "GPD", NB1 = "NB1", LKD = "LKD")
-fits <- lapply(families, function(k) lkdreg(f, data = d, family = k))
-sapply(fits, function(m) c(logLik = m$logLik, df = m$df, AIC = AIC(m), code = m$convergence))
-#>          Poisson       GPD       NB1       LKD
-#> logLik -547.5657 -513.6768 -514.0106 -513.6768
-#> df        3.0000    4.0000    4.0000    5.0000
-#> AIC    1101.1314 1035.3536 1036.0211 1037.3536
-#> code      0.0000    0.0000    0.0000    7.0000
-```
-
-The coefficients of the mean are on the log scale, and `phi:(Intercept)`
-is the logarithm of the dispersion.
-
-``` r
-
-summary(fits$GPD)
+f <- trips ~ quality + ski + income + userfee + costC + costS + costH
+pois <- glm(f, family = poisson, data = visitors)
+sum(residuals(pois, type = "pearson")^2) / df.residual(pois)
+#> [1] 6.539537
+fit <- lkdreg(f, data = visitors, family = "GPD")
+summary(fit)
 #> Call:
-#> lkdreg(formula = f, data = d, family = k)
+#> lkdreg(formula = f, data = visitors, family = "GPD")
 #> 
 #> Family: GPD  
 #> 
 #> Coefficients:
 #>                  Estimate Std. Error z value Pr(>|z|)    
-#> (Intercept)     -0.674643   0.232153  -2.906  0.00366 ** 
-#> age              0.023166   0.004241   5.462 4.71e-08 ***
-#> groupb           0.193038   0.116341   1.659  0.09707 .  
-#> phi:(Intercept)  0.648343   0.104245   6.219 4.99e-10 ***
+#> (Intercept)      1.142308   0.231295   4.939 7.86e-07 ***
+#> quality          0.166690   0.047239   3.529 0.000418 ***
+#> skiyes           0.266799   0.115324   2.313 0.020697 *  
+#> income          -0.043506   0.034673  -1.255 0.209561    
+#> userfeeyes       0.629993   0.190003   3.316 0.000914 ***
+#> costC            0.024890   0.008386   2.968 0.002997 ** 
+#> costS           -0.047100   0.006015  -7.831 4.86e-15 ***
+#> costH            0.018589   0.005918   3.141 0.001682 ** 
+#> phi:(Intercept)  1.898636   0.140340  13.529  < 2e-16 ***
 #> ---
 #> Signif. codes:  0 '***' 0.001 '**' 0.01 '*' 0.05 '.' 0.1 ' ' 1
 #> 
-#> Log-likelihood: -513.6768 on 4 df (N = 300) | AIC: 1035.35 | BIC: 1050.17
-#> Convergence: 0 (0 iterations) | Hessian cond: 4.41e+04
+#> Log-likelihood: -705.0405 on 9 df (N = 284) | AIC: 1428.08 | BIC: 1460.92
+#> Convergence: 0 (0 iterations) | Hessian cond: 2.92e+05
 #> Message: interior maximum: positive definite information and negligible predicted gain
 ```
 
-The argument `formula.phi` gives the dispersion its own covariates, and
-`formula.zi` adds a zero-inflation part in the same way.
-[`lrtest()`](https://evandeilton.github.io/lagrangereg/reference/lrtest.md)
-compares nested models. Here it tests whether the dispersion differs
-between the groups.
+The first number would be near 1 if the variance were equal to the mean,
+as the Poisson assumes. The family `"GPD"`, the generalized Poisson
+(Consul and Famoye, 2006), has mean \mu and variance \phi\mu. The
+coefficients of the mean are read as those of
+[`glm()`](https://rdrr.io/r/stats/glm.html): one more point of the
+rating goes with 18% more trips. The last one, `phi:(Intercept)`, is the
+logarithm of the dispersion \phi, so the variance is estimated as 6.7
+times the mean. The message is that of convergence code 0, an interior
+maximum (see
+[`?lagrangereg.control`](https://evandeilton.github.io/lagrangereg/reference/lagrangereg.control.md)).
+
+## Choosing a model
+
+This section compares the GPD with the negative binomial of `glm.nb()`.
+The variance of the latter is \mu + \mu^2/\theta, so that its ratio to
+the mean grows with the mean instead of being the constant \phi. In
+[`lkdreg()`](https://evandeilton.github.io/lagrangereg/reference/lkdreg.md)
+the argument `formula.phi` lets \phi depend on covariates, here on what
+an owner saves by going to Lake Somerville instead of Lake Conroe. With
+a log link, the consumer surplus per trip, what a visitor would have
+paid beyond the actual cost, is -1/\gamma_S, where \gamma_S is the
+coefficient of `costS` (Creel and Loomis, 1990).
 
 ``` r
 
-by_group <- lkdreg(f, ~ group, data = d, family = "GPD")
-lrtest(fits$GPD, by_group)
-#> Likelihood Ratio Test (GPD vs. GPD)
-#>   LRT = 1.9953, df = 1, p-value = 0.1578
-#>   Null distribution: chi-square with 1 df
+nb <- MASS::glm.nb(f, data = visitors)
+gpd <- lkdreg(f, formula.phi = ~ I(costC - costS), data = visitors, family = "GPD")
+surplus <- function(m) -1 / coef(m)[["costS"]]
+models <- list(Poisson = pois, GPD = fit, "GPD, phi by saving" = gpd, glm.nb = nb)
+round(sapply(models, function(m) c(AIC = AIC(m), surplus = surplus(m))), 1)
+#>         Poisson    GPD GPD, phi by saving glm.nb
+#> AIC      2150.1 1428.1             1406.5 1408.6
+#> surplus    14.0   21.2               14.7   14.2
+round(cbind(glm.nb = coef(nb), nb.se = sqrt(diag(vcov(nb))),
+            GPD = coef(gpd, "mean"), GPD.se = sqrt(diag(vcov(gpd)))[1:8]), 3)
+#>             glm.nb nb.se    GPD GPD.se
+#> (Intercept)  0.906 0.253  0.929  0.232
+#> quality      0.216 0.053  0.181  0.047
+#> skiyes       0.471 0.132  0.261  0.115
+#> income      -0.058 0.040 -0.037  0.034
+#> userfeeyes   0.527 0.277  0.630  0.203
+#> costC        0.044 0.012  0.049  0.009
+#> costS       -0.070 0.007 -0.068  0.007
+#> costH        0.021 0.008  0.016  0.006
 ```
 
-Some comparisons have no chi-square reference. The generalized Poisson
-is the Lagrangian Katz at `beta = 0`, where the score of `beta` is zero,
-so
-[`lrtest()`](https://evandeilton.github.io/lagrangereg/reference/lrtest.md)
-returns `NA` with the reason. A parametric bootstrap is available for
-such pairs with `reference = "bootstrap"`; its conditions are in
-[`?lrtest`](https://evandeilton.github.io/lagrangereg/reference/lrtest.md).
+A lower AIC is better, and `glm.nb()` is well ahead of the GPD with a
+constant \phi. The dispersion submodel closes the gap. The saving is
+closely related to the fitted mean (rank correlation 0.90), so that it
+makes the ratio of variance to mean grow with the mean, which `glm.nb()`
+does by construction. The two then agree on the costs, although the
+coefficient of water-skiing is smaller in the GPD. The submodel was
+chosen among several with the same data, and any covariate of the model
+alone gives a higher surplus. We therefore report `glm.nb()`, which
+needed no such choice, and use the GPD as a second opinion.
+
+## Checking the fit
+
+This section compares the observed numbers of trips with the sums of the
+fitted probabilities over the owners.
 
 ``` r
 
-lrtest(fits$GPD, fits$LKD)
-#> Likelihood Ratio Test (GPD vs. LKD)
-#>   LRT = 0.0000, df = 1, p-value = NA
-#>   Null distribution: not available 
-#>   Note: beta = 0 is a fold of the LKD, where the score of beta is zero
+y <- 0:500
+group <- cut(y, c(-1:5, 9, 19, 29, Inf), labels = c(0:5, "6-9", "10-19", "20-29", "30+"))
+expected <- function(prob) tapply(rowSums(sapply(seq_len(nrow(visitors)), prob)), group, sum)
+counts <- cbind(
+  Observed = table(group[visitors$trips + 1]),
+  Poisson = expected(function(i) dpois(y, fitted(pois)[i])),
+  glm.nb = expected(function(i) dnbinom(y, mu = fitted(nb)[i], size = nb$theta)),
+  GPD = expected(function(i) lagrangedist::dlkd(y, gpd$mu[i], gpd$phi[i], beta = 0)))
+colors <- c("grey85", "#D55E00", "#009E73", "#0072B2")
+par(mar = c(4, 4, 1, 1))
+x <- barplot(counts[, 1], ylim = c(0, 75), col = colors[1], border = NA, cex.names = 0.9,
+             xlab = "Trips in 1980", ylab = "Number of owners")
+matpoints(x, counts[, -1], pch = c(4, 2, 19), col = colors[-1], lwd = 2)
+legend("topright", colnames(counts), pch = c(15, 4, 2, 19), col = colors, pt.lwd = 2, bty = "n")
 ```
 
-## Underdispersed counts
+![Observed number of owners by number of trips, as bars, with the
+expected numbers of three models as points. The Poisson expects too few
+owners at zero, one and thirty or more trips. The two other models are
+close to each other; they expect more owners than observed with no trip
+and with six to nine, and fewer with
+one.](lagrangereg_files/figure-html/fig-check-1.png)
 
-This section shows what the parameters mean when the variance is below
-the mean. Below a bound of the dispersion the distribution is truncated
-to a finite support and renormalized. The parameter `mu` is then not the
-mean, nor `phi * mu` the variance, and
-[`fitted()`](https://rdrr.io/r/stats/fitted.values.html) returns the
-mean of the fitted distribution. The difference is often small. It is
-visible in these data, where the truncation removes more probability.
+The Poisson misses both ends. `glm.nb()` and the GPD, here with its
+dispersion submodel, are close to each other and better, but 68 owners
+made one trip and 45 made none, against 47 and 60 expected by
+`glm.nb()`. The selection may explain part of this, since a rating
+requires a visit.
+
+## The value of a trip
+
+This section answers the question, with profile likelihood intervals,
+and repeats the estimates in other samples.
 
 ``` r
 
-set.seed(11)
-y <- lagrangedist::rlkd(200, 1.5, 0.3, 0, truncate = TRUE)
-under <- lkdreg(y ~ 1, family = "GPD")
-c(mean = mean(y), variance = var(y), fitted = fitted(under)[[1]],
-  mu = predict(under, type = "mu")[[1]], phi = under$phi[[1]])
-#>      mean  variance    fitted        mu       phi 
-#> 1.5350000 0.4007789 1.5350000 1.5496705 0.2844836
-under$truncated[[1]]
-#> [1] TRUE
+limits <- rbind(glm.nb = confint(nb, "costS"),
+                GPD = confint(gpd, "costS", type = "profile")[1, ])
+value <- cbind(surplus = c(surplus(nb), surplus(gpd)), -1 / limits)
+round(value, 1)
+#>        surplus 2.5 % 97.5 %
+#> glm.nb    14.2  11.7   18.0
+#> GPD       14.7  12.3   18.2
+samples <- list("without 88 trips" = subset(visitors, trips < 88),
+                "with the odd cost" = subset(boats, quality > 0),
+                "with unrated owners" = boats[-odd, ])
+other <- sapply(list(glm.nb = nb, GPD = gpd, Poisson = pois), function(m)
+  sapply(samples, function(d) surplus(update(m, data = d))))
+round(other, 1)
+#>                     glm.nb  GPD Poisson
+#> without 88 trips      15.8 15.4    15.7
+#> with the odd cost     15.3 17.2    24.8
+#> with unrated owners   10.4 12.7    12.9
 ```
 
-Counts enter the support as the parameters change, and the
-log-likelihood can have a kink there: at the count 2 for the generalized
-Poisson, and at every count from 2 on for the Lagrangian Katz with
-`beta > 0`. A maximum at a kink has code 5 and no standard errors. At a
-maximum between kinks the standard errors use the curvature of the
-smooth piece that holds it.
-
-## Bounded counts
-
-This section models a proportion of successes with extra-binomial
-variation. The data are the numbers of affected fetuses in litters of
-rabbits under four treatment groups (Paul, 1982), from the package
-‘aod’.
+The estimate does not rest on the owner with the most trips. The odd
+cost matters little for `glm.nb()` and much for the Poisson. With the
+unrated owners, coded 0 as in the published models, the values are
+lower. The next table has the expected trips of an owner who would pay
+USD 40 for either of the other lakes.
 
 ``` r
 
-data("rabbits", package = "aod")
-g <- cbind(y, n - y) ~ group
-families <- c(Binomial = "Binomial", BetaBinomial = "BetaBinomial", QBD2 = "QBD2", QPD2 = "QPD2")
-litters <- lapply(families, function(k) qpdreg(g, data = rabbits, family = k))
-sapply(litters, function(m) c(logLik = m$logLik, df = m$df, AIC = AIC(m), code = m$convergence))
-#>         Binomial BetaBinomial      QBD2     QPD2
-#> logLik -148.4873    -130.9857 -129.6644 -129.653
-#> df        4.0000       5.0000    5.0000    6.000
-#> AIC     304.9746     271.9715  269.3288  271.306
-#> code      0.0000       0.0000    0.0000    0.000
+new <- data.frame(quality = 3, ski = "no", income = 3, userfee = "no", costC = 40, costH = 40,
+                  costS = c(20, 30, 40))
+round(cbind(costS = new$costS, glm.nb = predict(nb, new, type = "response"),
+            GPD = predict(gpd, new)), 1)
+#>   costS glm.nb  GPD
+#> 1    20   13.1 13.6
+#> 2    30    6.5  6.9
+#> 3    40    3.2  3.5
 ```
 
-The mean of every family is the number of trials times a probability,
-which has a logit link by default. The quasi-binomial type II adds the
-dispersion `s`, which is zero in the binomial and can have covariates in
-`formula.s`.
+A report could say: *among registered boat owners who had visited the
+lake, a cost higher by one dollar went with 6.8% fewer trips in 1980, at
+the same costs for the other lakes. The consumer surplus was about USD
+14 per trip (95% interval 12 to 18; negative binomial regression, one
+owner with an implausible cost left out). A generalized Poisson with a
+dispersion submodel gave 15 (12 to 18). With the owners without a rating
+the values were 10 and 13.* The comparison is between owners with
+different costs, and the value reads as willingness to pay only if they
+are otherwise alike.
+
+## Rates and proportions
+
+This section treats two other kinds of counts. When units differ in
+exposure, the logarithm of the exposure enters as an offset.
+`ShipAccidents`, in ‘AER’, has the damage incidents of ships by type and
+period, with the months of service (McCullagh and Nelder, 1989). An
+offset assumes that the count is proportional to the exposure, which can
+be tested by adding the same variable with a free coefficient.
 
 ``` r
 
-lrtest(litters$Binomial, litters$QBD2)
-#> Likelihood Ratio Test (Binomial vs. QBD2)
-#>   LRT = 37.6458, df = 1, p-value = 8.483e-10
-#>   Null distribution: chi-square with 1 df
-new <- data.frame(group = factor(levels(rabbits$group), levels(rabbits$group)))
-setNames(predict(litters$QBD2, newdata = new, type = "prob"), levels(rabbits$group))
-#>         C         H         L         M 
-#> 0.1396809 0.2258001 0.1321271 0.3479748
+data("ShipAccidents", package = "AER")
+ships <- subset(ShipAccidents, service > 0)
+rate <- incidents ~ type + construction + operation + offset(log(service))
+ship_gpd <- lkdreg(rate, data = ships, family = "GPD")
+lrtest(ship_gpd, update(ship_gpd, . ~ . + log(service)))$p.value
+#> [1] 0.4536151
+ship_pois <- glm(rate, family = poisson, data = ships)
+c(Poisson = AIC(ship_pois), GPD = AIC(ship_gpd))
+#>  Poisson      GPD 
+#> 154.8291 155.5422
+sum(residuals(ship_pois, type = "pearson")^2) / df.residual(ship_pois)
+#> [1] 1.697658
+ratio <- exp(c(coef(ship_gpd)["operation1975-79"], confint(ship_gpd, "operation1975-79")))
+round(unname(ratio), 2)
+#> [1] 1.47 1.13 1.92
 ```
 
-The quasi-Polya type II adds one more parameter, `r`. With the default
-link of `s` the information of `s` and `r` can be nearly singular where
-the second one is zero, and the note of the test says that its p-value
-is approximate.
+The data are compatible with the offset. The AIC hardly separates the
+two models, but the Pearson statistic of the Poisson is 1.7 times its
+degrees of freedom, so the interval is that of the GPD, which allows for
+extra variation. Incidents per month of service in 1975-79 were 1.5
+times those in 1960-74 (95% interval 1.1 to 1.9) for ships of the same
+type and construction period.
+
+When the count has a known maximum,
+[`qpdreg()`](https://evandeilton.github.io/lagrangereg/reference/qpdreg.md)
+takes successes and failures, as
+[`glm()`](https://rdrr.io/r/stats/glm.html) does. In `orob2`, from
+‘aod’, a row is a plate with `n` seeds, of which `y` germinated, for two
+types of seed and two root extracts (Crowder, 1978). The default family,
+a quasi-binomial, lets plates vary more than a binomial does.
 
 ``` r
 
-lrtest(litters$QBD2, litters$QPD2)
-#> Likelihood Ratio Test (QBD2 vs. QPD2)
-#>   LRT = 0.0229, df = 1, p-value = 0.8798
-#>   Null distribution: chi-square with 1 df 
-#>   Note: the information of (s, r) can be nearly singular at r = 0 with this link of s, so the p-value is approximate
+data("orob2", package = "aod")
+seeds <- qpdreg(cbind(y, n - y) ~ seed * root, data = orob2)
+round(summary(seeds)$coefficients, 3)
+#>                      Estimate Std. Error z value Pr(>|z|)
+#> (Intercept)            -0.418      0.230  -1.820    0.069
+#> seedO75                -0.137      0.278  -0.493    0.622
+#> rootCUCUMBER            0.545      0.319   1.708    0.088
+#> seedO75:rootCUCUMBER    0.772      0.386   1.999    0.046
+#> s:(Intercept)           0.520      0.325   1.600    0.110
+lrtest(update(seeds, family = "Binomial"), seeds)$p.value
+#> [1] 0.1278333
 ```
 
-## Reading and checking a fit
+The mean has a logit link, and `s:(Intercept)` belongs to the
+dispersion. The evidence for extra variation is weak in these data.
+[`vignette("proportions")`](https://evandeilton.github.io/lagrangereg/articles/proportions.md)
+has a full analysis where it is strong.
 
-This section describes the information that goes with the estimates. The
-component `convergence` is a code. Code 0 is an interior maximum, and
-the standard errors of all parameters are available. Codes 4 to 7 are
-solutions on a wall of the parameter space, at a support change, along a
-flat direction and at a limit, and some or all of their standard errors
-are `NA`. Codes 1 and 3 come with a warning and are not verified maxima.
-The full list is in
-[`?lagrangereg.control`](https://evandeilton.github.io/lagrangereg/reference/lagrangereg.control.md).
+## Which model for which data
 
-``` r
+This section gives a rule of thumb. For counts without an upper limit,
+fit `glm.nb()` and `lkdreg(family = "GPD")`, and compare the AIC and the
+expected frequencies. If the two agree, report the one that your readers
+know. The negative binomial is better when the variance grows with the
+square of the mean.
+[`lkdreg()`](https://evandeilton.github.io/lagrangereg/reference/lkdreg.md)
+is useful when the ratio of variance to mean is roughly constant, when
+the variation itself is of interest and gets a `formula.phi`, or when
+zeros need a `formula.zi`, as discussed in
+[`vignette("counts")`](https://evandeilton.github.io/lagrangereg/articles/counts.md).
 
-fits$GPD$message
-#> [1] "interior maximum: positive definite information and negligible predicted gain"
-fits$LKD$message
-#> [1] "supremum approached as a parameter runs to the edge of the parameter space"
-```
-
-The Lagrangian Katz fit above has code 7 because its shape goes to the
-limit `beta = 0`, where it is the generalized Poisson fit. A code
-describes the solution locally. The search uses several starting values,
-but the log-likelihood can have more than one local maximum, mostly in
-small samples, and the global one is not guaranteed.
-
-Randomized quantile residuals are approximately standard normal when the
-model is correct. The worm plot shows their deviation from the normal
-quantiles, and proper scoring rules compare models by their predictive
-distributions, with lower values for better ones.
-
-``` r
-
-wormplot(fits$GPD)
-```
-
-![Worm plot of the generalized Poisson
-fit](lagrangereg_files/figure-html/unnamed-chunk-12-1.png)
-
-``` r
-
-sapply(fits, function(m) scoring.rules(m)$mean.log.score)
-#>  Poisson      GPD      NB1      LKD 
-#> 1.825219 1.712256 1.713369 1.712256
-```
+For successes out of known totals, start with the binomial. If the
+clusters vary more, use a beta-binomial or the quasi-binomial of
+[`qpdreg()`](https://evandeilton.github.io/lagrangereg/reference/qpdreg.md);
+if they vary less, only the latter applies. When the dispersion differs
+between groups,
+[`aod::betabin()`](https://rdrr.io/pkg/aod/man/betabin.html) and the
+quasi-binomial take a formula for it, and the beta-binomial of
+[`qpdreg()`](https://evandeilton.github.io/lagrangereg/reference/qpdreg.md)
+does not. When a person or a farm contributes several rows, use a mixed
+model, for example from ‘lme4’.
 
 ## References
+
+Cameron, A. C. and Trivedi, P. K. (1998). *Regression Analysis of Count
+Data*. Cambridge University Press, Cambridge.
+[doi:10.1017/CBO9780511814365](https://doi.org/10.1017/CBO9780511814365)
 
 Consul, P. C. and Famoye, F. (2006). *Lagrangian Probability
 Distributions*. Birkhauser, Boston.
 [doi:10.1007/0-8176-4477-6](https://doi.org/10.1007/0-8176-4477-6)
 
-Paul, S. R. (1982). Analysis of proportions of affected foetuses in
-teratological experiments. *Biometrics*, 38(2), 361-370.
-[doi:10.2307/2530450](https://doi.org/10.2307/2530450)
+Creel, M. D. and Loomis, J. B. (1990). Theoretical and empirical
+advantages of truncated count data estimators for analysis of deer
+hunting in California. *American Journal of Agricultural Economics*,
+72(2), 434-441. [doi:10.2307/1242345](https://doi.org/10.2307/1242345)
+
+Crowder, M. J. (1978). Beta-binomial Anova for proportions. *Applied
+Statistics*, 27(1), 34-37.
+[doi:10.2307/2346223](https://doi.org/10.2307/2346223)
+
+McCullagh, P. and Nelder, J. A. (1989). *Generalized Linear Models*, 2nd
+edition. Chapman and Hall, London.
+[doi:10.1007/978-1-4899-3242-6](https://doi.org/10.1007/978-1-4899-3242-6)
+
+Seller, C., Stoll, J. R. and Chavas, J.-P. (1985). Validation of
+empirical measures of welfare change: a comparison of nonmarket
+techniques. *Land Economics*, 61(2), 156-175.
+[doi:10.2307/3145808](https://doi.org/10.2307/3145808)

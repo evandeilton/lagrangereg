@@ -4,14 +4,14 @@
 
 Fitting, comparing and checking models for unbounded and bounded counts.
 
-- [Regression for counts with
+- [Regression for counts: a travel cost study with
   lagrangereg](https://evandeilton.github.io/lagrangereg/articles/lagrangereg.md):
 
 ### Case studies
 
 Worked analyses of counts and of proportions.
 
-- [Dispersion and excess zeros in count
-  regression](https://evandeilton.github.io/lagrangereg/articles/counts.md):
-- [Proportions with extra-binomial
-  variation](https://evandeilton.github.io/lagrangereg/articles/proportions.md):
+- [Doctor visits and credit reports: two count
+  regressions](https://evandeilton.github.io/lagrangereg/articles/counts.md):
+- [Proportions from litters and other
+  clusters](https://evandeilton.github.io/lagrangereg/articles/proportions.md):
