@@ -211,6 +211,8 @@ ltr::Eval eval_lkd(const arma::vec& par, const LKDData& D, int order, double mu_
         // w0 = P(count component | y = 0) and z = 1 - w0, the posterior inflation probability
         const double lt = log_sum_exp2(lpi, l1p + l);
         const double w0 = std::exp(l1p + l - lt), z = std::exp(lpi - lt), wz = w0 * z;
+        // z - pi = pi (1 - pi) (1 - P(0)) / P(y = 0): the difference itself cancels to zero as pi -> 1
+        const double dz = -std::exp(lpi + l1p - lt) * std::expm1(std::min(l, 0.0));
         l = lt;
         h[0] = w0 * h[0] + wz * g[0] * g[0];
         h[1] = w0 * h[1] + wz * g[0] * g[1];
@@ -223,7 +225,7 @@ ltr::Eval eval_lkd(const arma::vec& par, const LKDData& D, int order, double mu_
         h[8] = -wz * g[2];
         h[9] = wz - v;
         for (int k = 0; k < 3; ++k) g[k] *= w0;
-        g[3] = z - pi;
+        g[3] = dz;
         kc.c *= w0;
       }
     }

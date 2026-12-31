@@ -5,6 +5,9 @@
   `MASS::glm.nb()` and `aod::betabin()`: `vignette("lagrangereg")` on recreation trips, and
   the new `vignette("counts")` on doctor visits and credit reports and
   `vignette("proportions")` on litters and other clusters.
+* `lkdreg()` returns code 7 and an `NA` standard error for the diverging coefficient when
+  `formula.zi` separates a group that has only zeros. Some of these fits, mostly generalized
+  Poisson, had code 0 and a very large standard error.
 
 # lagrangereg 0.1.3
 

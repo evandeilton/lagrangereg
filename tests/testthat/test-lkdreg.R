@@ -807,3 +807,14 @@ test_that("large counts are fitted where glm.fit() diverges for a mean without a
     expect_gt(suppressWarnings(lkdreg(y ~ 0 + x, family = family))$logLik, fit$logLik)
   }
 })
+
+test_that("a group with zeros only in the inflation part has code 7 in every family", {
+  y <- c(0, 0, 0, 1, 1, 2, 3, 0, 4, 6, rep(0, 10))
+  k <- gl(2, 10)
+  for (family in c("Poisson", "GPD", "NB1")) {
+    f <- lkdreg(y ~ 1, formula.zi = ~ k, family = family)
+    expect_identical(f$convergence, 7L, info = family)
+    expect_true(is.na(vcov(f)["zi:k2", "zi:k2"]), info = family)
+    expect_true(is.finite(vcov(f)["(Intercept)", "(Intercept)"]), info = family)
+  }
+})
