@@ -15,15 +15,6 @@ Famoye (2006), [doi:10.1007/0-8176-4477-6](https://doi.org/10.1007/0-8176-4477-6
 | `qpdreg()` | `"QBD2"`, `"QPD2"`, `"BetaBinomial"`, `"Binomial"` | `cbind(successes, failures)` |
 | `lagrangereg()` | any of the above | as above |
 
-## Documentation
-
-Website: <https://evandeilton.github.io/lagrangereg/>
-
-It has the reference pages and three vignettes: an
-[introduction](https://evandeilton.github.io/lagrangereg/articles/lagrangereg.html),
-[dispersion and excess zeros in count regression](https://evandeilton.github.io/lagrangereg/articles/counts.html)
-and [proportions with extra-binomial variation](https://evandeilton.github.io/lagrangereg/articles/proportions.html).
-
 ## Installation
 
 ```r
@@ -92,6 +83,13 @@ m1$message
 wormplot(m1)
 scoring.rules(m1)$mean.log.score
 ```
+
+## Documentation
+
+The [website](https://evandeilton.github.io/lagrangereg/) has the reference pages and
+three vignettes: an [introduction](https://evandeilton.github.io/lagrangereg/articles/lagrangereg.html),
+[dispersion and excess zeros in count regression](https://evandeilton.github.io/lagrangereg/articles/counts.html)
+and [proportions with extra-binomial variation](https://evandeilton.github.io/lagrangereg/articles/proportions.html).
 
 ## References
 
